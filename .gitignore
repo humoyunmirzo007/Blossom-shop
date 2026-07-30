@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.vercel/
+.claude/settings.local.json
+.env
+.env.local
+.DS_Store
+*.log
