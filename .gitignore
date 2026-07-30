@@ -6,3 +6,11 @@ dist/
 .env.local
 .DS_Store
 *.log
+
+# Django
+backend/media/
+backend/db.sqlite3
+backend/.env
+__pycache__/
+*.pyc
+venv/

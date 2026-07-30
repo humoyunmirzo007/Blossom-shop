@@ -1,0 +1,10 @@
+Django==4.2.9
+djangorestframework==3.14.0
+django-cors-headers==4.3.1
+python-decouple==3.8
+python-telegram-bot==20.7
+Pillow==10.2.0
+django-filter==23.5
+# Used by telegram_bot for setWebhook and downloading channel photos. It was
+# already imported in views.py without being declared here.
+requests==2.31.0

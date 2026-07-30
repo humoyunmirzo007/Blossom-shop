@@ -41,6 +41,7 @@ const STYLES = `
   @keyframes bounce{0%{transform:scale(.4);opacity:0}60%{transform:scale(1.12)}100%{transform:scale(1);opacity:1}}
   @keyframes marquee{from{transform:translateX(0)}to{transform:translateX(-50%)}}
   @keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+  @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
   .fu{animation:fadeUp .45s ease both;}
   .fi{animation:fadeIn .3s ease both;}
   .float{animation:float 4s ease-in-out infinite;}
@@ -147,7 +148,7 @@ const S = {
 
 /* ── SKELETON LOADER ── */
 function Skeleton({ h = 140, r = 18 }) {
-  return <div style={{ height:h, borderRadius:r, background:"linear-gradient(90deg,#f0e8ec 25%,#f8f0f3 50%,#f0e8ec 75%)", backgroundSize:"200% 100%", animation:"spin 1.4s infinite linear" }} />;
+  return <div style={{ height:h, borderRadius:r, background:"linear-gradient(90deg,#f0e8ec 25%,#f8f0f3 50%,#f0e8ec 75%)", backgroundSize:"200% 100%", animation:"shimmer 1.4s infinite linear" }} />;
 }
 
 /* ── TOAST ── */
@@ -220,15 +221,32 @@ function PaymentModal({ method, amount, onSuccess, onClose }) {
   );
 }
 
+/* ── PRODUCT MEDIA ──
+   Shows the real photo when the product has one — products created from a
+   Telegram channel post carry `photo`. Falls back to the emoji on its gradient
+   when there is no photo, or when the image fails to load. */
+function Media({ p, fontSize, style }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div style={{ display:"flex",alignItems:"center",justifyContent:"center",background:p.grad,overflow:"hidden",fontSize,...style }}>
+      {p.photo && !failed ? (
+        <img src={p.photo} alt={p.name} loading="lazy" onError={() => setFailed(true)}
+          style={{ width:"100%",height:"100%",objectFit:"cover",display:"block" }} />
+      ) : p.emoji}
+    </div>
+  );
+}
+
 /* ── PRODUCT CARD ── */
 function PCard({ p, onView, onAdd, delay = 0 }) {
+  const desc = p.desc || "";
   return (
     <div className="fu" style={{ background:"#fff",borderRadius:18,overflow:"hidden",boxShadow:"0 2px 16px var(--sh)",cursor:"pointer",animationDelay:`${delay}s` }} onClick={() => onView(p)}>
-      <div style={{ height:148,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"4rem",background:p.grad }}>{p.emoji}</div>
+      <Media p={p} fontSize="4rem" style={{ height:148 }} />
       <div style={{ padding:"10px 10px 12px" }}>
         <div style={{ fontSize:"0.58rem",fontWeight:700,letterSpacing:"0.1em",textTransform:"uppercase",color:"var(--r)",marginBottom:3 }}>{p.cat}</div>
         <div style={{ fontFamily:"'Cormorant Garamond',serif",fontSize:"0.95rem",fontWeight:500,marginBottom:3 }}>{p.name}</div>
-        <div style={{ fontSize:"0.68rem",color:"var(--mu)",lineHeight:1.4,marginBottom:8,minHeight:32 }}>{p.desc.slice(0,54)}…</div>
+        <div style={{ fontSize:"0.68rem",color:"var(--mu)",lineHeight:1.4,marginBottom:8,minHeight:32 }}>{desc.length > 54 ? desc.slice(0,54) + "…" : desc}</div>
         <div style={{ display:"flex",alignItems:"center",justifyContent:"space-between" }}>
           <div style={{ fontFamily:"'Cormorant Garamond',serif",fontSize:"1rem",fontWeight:600,color:"var(--rd)" }}>{fmt(p.price)}</div>
           <button style={{ width:30,height:30,borderRadius:"50%",background:"var(--rd)",color:"#fff",fontSize:"1.1rem" }} onClick={(e) => { e.stopPropagation(); onAdd(p, 1, false); }}>+</button>
@@ -238,16 +256,46 @@ function PCard({ p, onView, onAdd, delay = 0 }) {
   );
 }
 
+/* ── PRODUCT LOADING ──
+   Shared by Home and Shop. The `catch` matters: without it a failed request
+   never cleared `loading`, so the storefront sat on skeleton placeholders
+   forever instead of saying anything. The `alive` flag drops a stale response
+   that lands after the shopper already switched category. */
+function useProducts(cat) {
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setErr("");
+    api.getProducts({ category: cat })
+      .then((data) => {
+        if (!alive) return;
+        // An error payload would arrive as an object; .filter would then throw.
+        setProducts(Array.isArray(data) ? data : []);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setErr("Не удалось загрузить товары. Проверьте соединение.");
+        setLoading(false);
+      });
+    return () => { alive = false; };
+  }, [cat]);
+
+  return { products, loading, err };
+}
+
+function ErrorNote({ children }) {
+  return <div style={{ margin:"12px",background:"var(--bl)",borderRadius:12,padding:"12px 14px",fontSize:"0.8rem",color:"var(--rd)" }}>⚠️ {children}</div>;
+}
+
 /* ── HOME PAGE ── */
 function HomePage({ onNav, onView, onAdd }) {
   const [cat, setCat] = useState("all");
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setLoading(true);
-    api.getProducts({ category: cat }).then((data) => { setProducts(data); setLoading(false); });
-  }, [cat]);
+  const { products, loading, err } = useProducts(cat);
 
   const best = products.filter((p) => p.pop);
 
@@ -277,6 +325,8 @@ function HomePage({ onNav, onView, onAdd }) {
           <button key={c.id} style={{ flexShrink:0,padding:"6px 13px",borderRadius:50,fontSize:"0.73rem",fontWeight:500,background:cat===c.id?"var(--rd)":"#fff",color:cat===c.id?"#fff":"var(--mu)",border:`1.5px solid ${cat===c.id?"var(--rd)":"rgba(196,115,138,.2)"}` }} onClick={() => setCat(c.id)}>{c.emoji} {c.label}</button>
         ))}
       </div>
+
+      {err && <ErrorNote>{err}</ErrorNote>}
 
       <div style={{ padding:"14px 12px 6px" }}>
         <div style={{ display:"flex",justifyContent:"space-between",marginBottom:10 }}>
@@ -311,13 +361,7 @@ function HomePage({ onNav, onView, onAdd }) {
 /* ── SHOP PAGE ── */
 function ShopPage({ onView, onAdd }) {
   const [cat, setCat] = useState("all");
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    setLoading(true);
-    api.getProducts({ category: cat }).then((data) => { setProducts(data); setLoading(false); });
-  }, [cat]);
+  const { products, loading, err } = useProducts(cat);
 
   return (
     <div className="fi" style={{ padding:"14px 12px 12px" }}>
@@ -328,6 +372,7 @@ function ShopPage({ onView, onAdd }) {
           <button key={c.id} style={{ flexShrink:0,padding:"6px 13px",borderRadius:50,fontSize:"0.73rem",fontWeight:500,background:cat===c.id?"var(--rd)":"#fff",color:cat===c.id?"#fff":"var(--mu)",border:`1.5px solid ${cat===c.id?"var(--rd)":"rgba(196,115,138,.2)"}` }} onClick={() => setCat(c.id)}>{c.emoji} {c.label}</button>
         ))}
       </div>
+      {err && <ErrorNote>{err}</ErrorNote>}
       {loading ? (
         <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>{[1,2,3,4,5,6].map((i) => <Skeleton key={i} h={230} />)}</div>
       ) : (
@@ -348,8 +393,8 @@ function DetailPage({ p, onBack, onAddToCart }) {
 
   return (
     <div className="fi" style={{ paddingBottom:80 }}>
-      <div style={{ height:270,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"8rem",margin:12,borderRadius:24,background:p.grad,position:"relative" }}>
-        {p.emoji}
+      <div style={{ height:270,margin:12,borderRadius:24,position:"relative",overflow:"hidden" }}>
+        <Media p={p} fontSize="8rem" style={{ position:"absolute",inset:0 }} />
         <button onClick={onBack} style={{ position:"absolute",top:12,left:12,width:38,height:38,borderRadius:"50%",background:"rgba(255,255,255,.82)",fontSize:"0.95rem" }}>←</button>
         {p.pop && <div style={{ position:"absolute",top:12,right:12,background:"rgba(255,255,255,.8)",padding:"3px 10px",borderRadius:20,fontSize:"0.62rem",fontWeight:700,color:"var(--rd)" }}>⭐ Bestseller</div>}
       </div>
@@ -410,7 +455,7 @@ function CartPage({ cart, onUpdate, onRemove, onNav }) {
       <div style={{ padding:"14px 14px 6px" }}><h2 style={{ fontFamily:"'Cormorant Garamond',serif",fontSize:"1.7rem" }}>Your Cart 🌸</h2></div>
       {cart.map((item) => (
         <div key={item.id} className="fu" style={{ background:"#fff",borderRadius:14,padding:10,margin:"0 12px 9px",display:"flex",alignItems:"center",gap:9,boxShadow:"0 2px 12px var(--sh)" }}>
-          <div style={{ width:70,height:70,borderRadius:10,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"2.2rem",background:item.grad }}>{item.emoji}</div>
+          <Media p={item} fontSize="2.2rem" style={{ width:70,height:70,borderRadius:10,flexShrink:0 }} />
           <div style={{ flex:1 }}>
             <div style={{ fontWeight:500,fontSize:"0.87rem" }}>{item.name}</div>
             {item.gift && <div style={{ fontSize:"0.65rem",color:"var(--r)" }}>🎁 For {item.giftTo||"recipient"}</div>}
