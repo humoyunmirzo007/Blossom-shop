@@ -1,4 +1,60 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
+
+/* ── API CONFIG ── */
+const BASE_URL = "http://localhost:8000/api";
+
+const api = {
+  // Products
+  getProducts: () =>
+    fetch(`${BASE_URL}/products/`).then(r => r.json()).then(d => d.results || d),
+  createProduct: (data) =>
+    fetch(`${BASE_URL}/products/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
+  updatePrice: (id, price) =>
+    fetch(`${BASE_URL}/products/${id}/update_price/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ price }) }).then(r => r.json()),
+  updateStock: (id, stock) =>
+    fetch(`${BASE_URL}/products/${id}/update_stock/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stock }) }).then(r => r.json()),
+  toggleActive: (id) =>
+    fetch(`${BASE_URL}/products/${id}/toggle_active/`, { method: "PATCH" }).then(r => r.json()),
+  togglePopular: (id) =>
+    fetch(`${BASE_URL}/products/${id}/toggle_popular/`, { method: "PATCH" }).then(r => r.json()),
+  // Orders
+  getOrders: () =>
+    fetch(`${BASE_URL}/orders/`).then(r => r.json()).then(d => d.results || d),
+  updateOrderStatus: (id, status) =>
+    fetch(`${BASE_URL}/orders/${id}/status/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }).then(r => r.json()),
+  // Categories
+  getCategories: () =>
+    fetch(`${BASE_URL}/products/categories/`).then(r => r.json()).then(d => d.results || d),
+};
+
+/* Normalise a product from the full ProductSerializer shape to what the UI expects */
+function normaliseProduct(p) {
+  return {
+    id: p.id, name: p.name,
+    cat: p.category_id || p.cat || "",
+    price: p.price, cost: p.cost || 0, stock: p.stock,
+    desc: p.description || p.desc || "",
+    emoji: p.emoji || "🌸",
+    grad: p.gradient || p.grad || "linear-gradient(140deg,#FAE0E8,#EFA8BC)",
+    pop: p.is_popular ?? p.pop ?? false,
+    active: p.is_active ?? p.active ?? true,
+    photo: p.photo || null,
+  };
+}
+
+/* Normalise an order from backend shape to UI shape */
+function normaliseOrder(o) {
+  const itemStr = (o.items || []).map(i => `${i.product_name || i.name} × ${i.quantity || i.qty}`).join(", ");
+  const ago = o.created_at ? new Date(o.created_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }) : "";
+  return {
+    id: o.order_number || o.id,
+    _id: o.id, // numeric DB id for API calls
+    customer: o.customer_name, phone: o.customer_phone,
+    addr: o.delivery_address, items: itemStr,
+    amt: o.total, status: o.status, pay: o.payment_method,
+    time: ago, gift: o.is_gift, note: o.gift_message || "",
+  };
+}
 
 const STYLES = `
   @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Syne:wght@400;500;600;700;800&family=DM+Sans:wght@300;400;500;600&display=swap');
@@ -917,7 +973,40 @@ export default function App() {
   const [orders, setOrders] = useState(initOrders);
   const [categories, setCategories] = useState(initCategories);
   const [payments, setPayments] = useState(initPayments);
+  const [loading, setLoading] = useState(true);
+  const [apiErr, setApiErr] = useState("");
   const newOrderCount = orders.filter(o=>o.status==="new").length;
+
+  // Load real data from backend on mount
+  const loadData = useCallback(async () => {
+    try {
+      const [prods, ords, cats] = await Promise.all([
+        api.getProducts(),
+        api.getOrders(),
+        api.getCategories(),
+      ]);
+      setProducts((Array.isArray(prods) ? prods : []).map(normaliseProduct));
+      setOrders((Array.isArray(ords) ? ords : []).map(normaliseOrder));
+      setCategories(Array.isArray(cats) ? cats : initCategories);
+      setApiErr("");
+    } catch (e) {
+      setApiErr("⚠️ Cannot reach backend at localhost:8000 — showing cached data.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  // Auto-refresh orders every 30 s
+  useEffect(() => {
+    const t = setInterval(() => {
+      api.getOrders().then(ords => {
+        if (Array.isArray(ords)) setOrders(ords.map(normaliseOrder));
+      }).catch(() => {});
+    }, 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const pages = {
     dashboard: <Dashboard products={products} orders={orders}/>,
@@ -932,10 +1021,20 @@ export default function App() {
   return (
     <>
       <style>{STYLES}</style>
-      <div style={{ display:"flex", height:"100vh", background:"var(--bg)", overflow:"hidden" }}>
+      {apiErr && (
+        <div style={{ position:"fixed", top:0, left:0, right:0, background:"rgba(240,168,64,0.9)", color:"#1a1200", padding:"8px 20px", fontSize:"0.8rem", fontWeight:600, zIndex:1000, textAlign:"center" }}>
+          {apiErr}
+        </div>
+      )}
+      <div style={{ display:"flex", height:"100vh", background:"var(--bg)", overflow:"hidden", marginTop: apiErr ? 36 : 0 }}>
         <Sidebar active={page} onNav={setPage} orderCount={newOrderCount}/>
         <div style={{ flex:1, overflow:"auto", padding:28 }}>
-          {pages[page]}
+          {loading ? (
+            <div style={{ display:"flex", alignItems:"center", justifyContent:"center", height:"60vh", flexDirection:"column", gap:14, color:"var(--tx-2)" }}>
+              <div style={{ width:36, height:36, borderRadius:"50%", border:"3px solid var(--rose)", borderTop:"3px solid transparent", animation:"spin 1s linear infinite" }}/>
+              <div>Loading from backend…</div>
+            </div>
+          ) : pages[page]}
         </div>
       </div>
     </>

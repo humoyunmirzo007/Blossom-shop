@@ -104,7 +104,7 @@ TELEGRAM_DEFAULT_STOCK=10
 
 ## Где что лежит
 
-| Файл | Что делает |
+| Файл | Что делает |   
 | --- | --- |
 | [backend/telegram_bot/channel_sync.py](backend/telegram_bot/channel_sync.py) | Разбор подписи, скачивание фото, создание товара |
 | [backend/telegram_bot/views.py](backend/telegram_bot/views.py) | Webhook, проверка секрета, маршрутизация постов канала |

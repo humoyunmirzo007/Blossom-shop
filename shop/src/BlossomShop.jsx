@@ -16,7 +16,7 @@ import { useState, useEffect, useRef } from "react";
    delay), so you can build UI first and wire up the real API later.
    ════════════════════════════════════════════════════════════ */
 
-const USE_MOCK_API = true;                          // ← flip to false when your Django server is running
+const USE_MOCK_API = false;                          // ← flip to false when your Django server is running
 const BASE_URL = "http://localhost:8000/api";        // ← your Django server address
 
 /* ── STYLES ── */
