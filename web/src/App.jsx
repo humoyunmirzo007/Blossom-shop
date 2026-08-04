@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { useLang, useT, useMoney, LANGS } from "./i18n.js";
+import { useLang, useT, useMoney, LANGS } from "./i18n.jsx";
 import { C, GLOBAL_CSS, useIsMobile } from "./theme.js";
 import {
   getProducts, createOrder, CATEGORIES, SHOP,
