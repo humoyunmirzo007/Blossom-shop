@@ -69,4 +69,39 @@ for p in products:
     )
     print(f"{'✅ Created' if created else '⏭  Exists '} product:  {obj.name}")
 
+# --- Shop configuration ---
+from shopconfig.models import DeliveryZone, PaymentMethod, ShopSettings
+
+zones = [
+    {"name": "Центр",           "districts": "Юнусабад, Мирзо-Улугбек, Шайхантахур",  "fee": 25000, "time_estimate": "30–60 мин", "order": 1},
+    {"name": "Внутренние",      "districts": "Чиланзар, Учтепа, Яккасарай, Яшнобод",  "fee": 35000, "time_estimate": "45–75 мин", "order": 2},
+    {"name": "Внешние",         "districts": "Сергели, Бектемир, Кибрай",             "fee": 50000, "time_estimate": "60–90 мин", "order": 3},
+]
+for z in zones:
+    obj, created = DeliveryZone.objects.get_or_create(name=z["name"], defaults=z)
+    print(f"{'✅ Created' if created else '⏭  Exists '} zone:     {obj.name}")
+
+# secret_key is deliberately left blank — real gateway keys are entered in the
+# admin panel and never checked into the repository.
+payments = [
+    {"id": "click", "name": "Click",             "emoji": "⚡", "fee": 1.5, "order": 1, "description": "Оплата через приложение Click или картой"},
+    {"id": "payme", "name": "Payme",             "emoji": "💳", "fee": 1.2, "order": 2, "description": "Оплата через Payme или картой"},
+    {"id": "uzum",  "name": "Uzum Pay",          "emoji": "🛍", "fee": 1.8, "order": 3, "description": "Оплата через Uzum Bank"},
+    {"id": "cash",  "name": "Наличными курьеру", "emoji": "💵", "fee": 0,   "order": 4, "description": "Оплата при получении букета", "test_mode": False},
+]
+for m in payments:
+    obj, created = PaymentMethod.objects.get_or_create(id=m["id"], defaults=m)
+    print(f"{'✅ Created' if created else '⏭  Exists '} payment:  {obj.name}")
+
+settings_obj = ShopSettings.load()
+if not settings_obj.phone:
+    settings_obj.phone = "+998 90 123 45 67"
+    settings_obj.telegram_bot = "@BlossomTashkentBot"
+    settings_obj.address = "Ташкент, Узбекистан"
+    settings_obj.delivery_note = "Доставка курьером. Водитель позвонит перед приездом."
+    settings_obj.save()
+    print("✅ Created settings: shop defaults")
+else:
+    print("⏭  Exists  settings: shop defaults")
+
 print("\n🌸 Seed complete!")

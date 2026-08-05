@@ -20,6 +20,7 @@ INSTALLED_APPS = [
     "products",
     "orders",
     "telegram_bot",
+    "shopconfig",
 ]
 
 MIDDLEWARE = [

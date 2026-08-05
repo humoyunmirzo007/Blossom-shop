@@ -11,8 +11,13 @@
    «эндпоинт заявки» городить не нужно.
    ════════════════════════════════════════════════════════════ */
 
-export const USE_MOCK = true;
-export const BASE_URL = "http://localhost:8000/api";
+/* Встроенные товары остаются как запасной вариант для вёрстки без бэкенда —
+   поставьте true, если нужно посмотреть сайт с выключенным Django. */
+export const USE_MOCK = false;
+
+/* Адрес API берётся из переменной окружения, чтобы при деплое не править код:
+   создайте .env с VITE_API_URL=https://api.вашдомен/api */
+export const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 
 export const SHOP = {
   phone: "+998 90 123 45 67",

@@ -1,30 +1,106 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 
-/* ── API CONFIG ── */
-const BASE_URL = "http://localhost:8000/api";
+/* ════════════════════════════════════════════════════════════
+   ТРАНСПОРТ
+   ════════════════════════════════════════════════════════════ */
+const BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 
+class ApiError extends Error {
+  constructor(message, status, fields) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;          // 0 — сеть/CORS, сервер недоступен
+    this.fields = fields || null;  // пофайловые ошибки DRF
+  }
+}
+
+/* DRF отвечает тремя разными формами: {"поле":["текст"]}, {"error":"…"}, {"detail":"…"} */
+function describeError(body, status) {
+  if (!body || typeof body !== "object") return `Ошибка запроса (${status})`;
+  if (typeof body.error === "string") return body.error;
+  if (typeof body.detail === "string") return body.detail;
+  const parts = Object.entries(body).map(([k, v]) => {
+    const msg = Array.isArray(v) ? v.join(" ") : String(v);
+    return k === "non_field_errors" ? msg : `${k}: ${msg}`;
+  });
+  return parts.length ? parts.join(" · ") : `Ошибка запроса (${status})`;
+}
+
+async function request(path, { method = "GET", body } = {}) {
+  const url = path.startsWith("http") ? path : `${BASE_URL}${path}`;
+  // Без завершающего слэша DefaultRouter отвечает 301 и теряет тело запроса.
+  if (!path.startsWith("http") && !url.split("?")[0].endsWith("/"))
+    throw new ApiError(`Путь API должен заканчиваться слэшем: ${path}`, 0);
+
+  const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      // Для FormData заголовок не ставим — браузер сам добавит boundary.
+      headers: body === undefined || isForm ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : (isForm ? body : JSON.stringify(body)),
+      // credentials НЕ передаём: это включило бы SessionAuthentication, и все
+      // записи начали бы падать с 403 CSRF при открытой сессии /admin/.
+    });
+  } catch {
+    throw new ApiError("Сервер недоступен — запущен ли Django на :8000?", 0);
+  }
+
+  if (res.status === 204) return null;               // DELETE
+  const text = await res.text();                     // при DEBUG=True 500 приходит как HTML
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch { /* оставляем null */ } }
+
+  if (!res.ok) {
+    throw new ApiError(describeError(data, res.status), res.status,
+                       data && !Array.isArray(data) ? data : null);
+  }
+  return data;
+}
+
+/* Идёт по next, пока страницы не кончатся: PAGE_SIZE=50, параметра page_size нет,
+   поэтому без этого админка молча показывала бы только первые 50 записей. */
+async function getAll(path) {
+  const out = [];
+  let next = path;
+  for (let page = 0; next && page < 100; page++) {
+    const d = await request(next);
+    if (Array.isArray(d)) return out.concat(d);      // на случай неразбитого ответа
+    out.push(...(d?.results || []));
+    next = d?.next || null;                          // абсолютный URL, request его понимает
+  }
+  return out;
+}
+
+/* updatePrice/updateStock намеренно отсутствуют: модалка PATCH-ит цену и остаток
+   вместе со всей записью, а второй путь записи к тем же колонкам даёт расхождения. */
 const api = {
-  // Products
-  getProducts: () =>
-    fetch(`${BASE_URL}/products/`).then(r => r.json()).then(d => d.results || d),
-  createProduct: (data) =>
-    fetch(`${BASE_URL}/products/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => r.json()),
-  updatePrice: (id, price) =>
-    fetch(`${BASE_URL}/products/${id}/update_price/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ price }) }).then(r => r.json()),
-  updateStock: (id, stock) =>
-    fetch(`${BASE_URL}/products/${id}/update_stock/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stock }) }).then(r => r.json()),
-  toggleActive: (id) =>
-    fetch(`${BASE_URL}/products/${id}/toggle_active/`, { method: "PATCH" }).then(r => r.json()),
-  togglePopular: (id) =>
-    fetch(`${BASE_URL}/products/${id}/toggle_popular/`, { method: "PATCH" }).then(r => r.json()),
-  // Orders
-  getOrders: () =>
-    fetch(`${BASE_URL}/orders/`).then(r => r.json()).then(d => d.results || d),
-  updateOrderStatus: (id, status) =>
-    fetch(`${BASE_URL}/orders/${id}/status/`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }) }).then(r => r.json()),
-  // Categories
-  getCategories: () =>
-    fetch(`${BASE_URL}/products/categories/`).then(r => r.json()).then(d => d.results || d),
+  getProducts:   ()             => getAll("/products/"),
+  createProduct: (payload)      => request("/products/", { method: "POST", body: payload }),
+  updateProduct: (id, payload)  => request(`/products/${id}/`, { method: "PATCH", body: payload }),
+  deleteProduct: (id)           => request(`/products/${id}/`, { method: "DELETE" }),
+  toggleActive:  (id)           => request(`/products/${id}/toggle_active/`,  { method: "PATCH" }),
+  togglePopular: (id)           => request(`/products/${id}/toggle_popular/`, { method: "PATCH" }),
+
+  getOrders:         ()           => getAll("/orders/"),
+  updateOrderStatus: (id, status) => request(`/orders/${id}/status/`, { method: "PATCH", body: { status } }),
+
+  getCategories:  ()            => getAll("/products/categories/"),
+  createCategory: (payload)     => request("/products/categories/", { method: "POST", body: payload }),
+  updateCategory: (id, payload) => request(`/products/categories/${id}/`, { method: "PATCH", body: payload }),
+  deleteCategory: (id)          => request(`/products/categories/${id}/`, { method: "DELETE" }),
+
+  getZones:   ()            => request("/config/zones/"),
+  createZone: (payload)     => request("/config/zones/", { method: "POST", body: payload }),
+  updateZone: (id, payload) => request(`/config/zones/${id}/`, { method: "PATCH", body: payload }),
+  deleteZone: (id)          => request(`/config/zones/${id}/`, { method: "DELETE" }),
+
+  getPayments:   ()            => request("/config/payments/"),
+  updatePayment: (id, payload) => request(`/config/payments/${id}/`, { method: "PATCH", body: payload }),
+
+  getSettings:    ()        => request("/config/settings/"),
+  updateSettings: (payload) => request("/config/settings/", { method: "PATCH", body: payload }),
 };
 
 /* Normalise a product from the full ProductSerializer shape to what the UI expects */
@@ -41,6 +117,59 @@ function normaliseProduct(p) {
     photo: p.photo || null,
   };
 }
+
+const toInt = (v, fallback = 0) => {
+  const n = typeof v === "number" ? v : parseInt(String(v ?? "").trim(), 10);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+/* Форма админки → ровно те поля, которые принимает ProductSerializer.
+   Без этого форма слала cat/desc/grad/pop/active, сервер молча их выбрасывал
+   и создавал товар без категории и без описания, отвечая 201 OK.
+   photo здесь не участвует — оно уходит отдельно, через FormData. */
+function denormaliseProduct(form) {
+  return {
+    name:        (form.name || "").trim(),
+    category:    form.cat || null,        // строковый pk, например "Roses"; null очищает связь
+    price:       toInt(form.price),
+    cost:        toInt(form.cost),
+    stock:       toInt(form.stock),
+    description: form.desc || "",
+    emoji:       form.emoji || "🌸",
+    gradient:    form.grad,
+    is_popular:  !!form.pop,
+    is_active:   !!form.active,
+  };
+}
+
+/* Проверка до отправки — экономит лишний запрос и повторяет ограничения модели. */
+function validateProduct(form) {
+  if (!form.name?.trim())     return "Укажите название товара.";
+  if (toInt(form.price) <= 0) return "Цена должна быть числом больше нуля.";
+  if (toInt(form.cost) < 0)   return "Себестоимость не может быть отрицательной.";
+  if (toInt(form.stock) < 0)  return "Остаток не может быть отрицательным.";
+  return null;
+}
+
+/* Статусы и способы оплаты — с запасным значением.
+   Раньше sc[o.status] читался напрямую в четырёх местах, и любой статус вне
+   списка ронял всю страницу в белый экран. */
+const STATUS_META = {
+  new:        { c:"var(--warn)",    l:"New",       next:"confirmed"  },
+  confirmed:  { c:"var(--blue)",    l:"Confirmed", next:"delivering" },
+  delivering: { c:"var(--violet)",  l:"On Way",    next:"delivered"  },
+  delivered:  { c:"var(--success)", l:"Done",      next:null },
+  cancelled:  { c:"var(--danger)",  l:"Cancelled", next:null },
+};
+const statusMeta = s => STATUS_META[s] || { c:"var(--tx-3)", l: s || "Unknown", next:null };
+
+const PAY_META = {
+  click: { i:"⚡", c:"var(--click)", l:"Click" },
+  payme: { i:"💳", c:"var(--payme)", l:"Payme" },
+  uzum:  { i:"🛍", c:"var(--uzum)",  l:"Uzum"  },
+  cash:  { i:"💵", c:"var(--sage)",  l:"Cash"  },
+};
+const payMeta = p => PAY_META[p] || { i:"❓", c:"var(--tx-3)", l: p || "—" };
 
 /* Normalise an order from backend shape to UI shape */
 function normaliseOrder(o) {
@@ -86,44 +215,10 @@ const STYLES = `
   .mono { font-family: 'DM Mono', monospace; }
 `;
 
-/* ── INITIAL DATA ── */
-const initProducts = [
-  {id:1,name:"Crimson Romance",cat:"Roses",price:89000,cost:42000,stock:24,desc:"24 premium red roses wrapped in blush silk paper.",emoji:"🌹",grad:"linear-gradient(140deg,#FAE0E8,#EFA8BC)",pop:true,active:true},
-  {id:2,name:"Pink Velvet",cat:"Roses",price:105000,cost:55000,stock:18,desc:"Mixed pink and coral roses with luxury satin ribbon bow.",emoji:"🌸",grad:"linear-gradient(140deg,#FCDDE8,#EAA8BC)",pop:true,active:true},
-  {id:3,name:"Peony Cloud",cat:"Roses",price:125000,cost:72000,stock:8,desc:"Lush soft-blush peonies — a bouquet that whispers luxury.",emoji:"💐",grad:"linear-gradient(140deg,#FCDEE8,#F2B0C4)",pop:false,active:true},
-  {id:4,name:"Classic Red",cat:"Roses",price:55000,cost:28000,stock:35,desc:"The timeless gesture — 11 flawless red roses.",emoji:"🌷",grad:"linear-gradient(140deg,#FAE8E4,#F2A8A0)",pop:false,active:true},
-  {id:5,name:"White Garden",cat:"Bouquets",price:75000,cost:38000,stock:12,desc:"White tulips, chamomile and soft eucalyptus.",emoji:"🤍",grad:"linear-gradient(140deg,#F2F0EA,#DDD8D0)",pop:true,active:true},
-  {id:6,name:"Sunlit Joy",cat:"Bouquets",price:82000,cost:45000,stock:20,desc:"Bold sunflowers with orange ranunculus.",emoji:"🌻",grad:"linear-gradient(140deg,#FAF4D0,#F0E098)",pop:false,active:true},
-  {id:7,name:"Garden Symphony",cat:"Bouquets",price:95000,cost:52000,stock:9,desc:"Wildflowers in soft lavenders, creams and sage greens.",emoji:"💮",grad:"linear-gradient(140deg,#EAE4F8,#C8B8F0)",pop:false,active:true},
-  {id:8,name:"Luxury Rose Box",cat:"Premium",price:280000,cost:140000,stock:5,desc:"36 Ecuadorian roses in a signature hat box.",emoji:"🎀",grad:"linear-gradient(140deg,#F8E0EC,#DCA0B8)",pop:true,active:true},
-  {id:9,name:"Orchid Dreams",cat:"Premium",price:220000,cost:110000,stock:7,desc:"Rare purple orchids in a handcrafted ceramic vase.",emoji:"🌺",grad:"linear-gradient(140deg,#EAD8F8,#C0A0E8)",pop:true,active:true},
-  {id:10,name:"Teddy & Roses",cat:"Gifts",price:145000,cost:75000,stock:14,desc:"Red roses + 40cm plush teddy bear.",emoji:"🧸",grad:"linear-gradient(140deg,#FAE8D4,#EEB898)",pop:true,active:true},
-  {id:11,name:"Sweet Surprise",cat:"Gifts",price:165000,cost:88000,stock:10,desc:"Flowers + Belgian chocolates + personalized card.",emoji:"🍫",grad:"linear-gradient(140deg,#FAF0D4,#E8C880)",pop:false,active:true},
-  {id:12,name:"Birthday Bloom",cat:"Gifts",price:135000,cost:68000,stock:16,desc:"Balloon bouquet, fresh flowers and birthday card.",emoji:"🎁",grad:"linear-gradient(140deg,#F8EAF8,#E4BAE0)",pop:false,active:false},
-];
-
-const initOrders = [
-  {id:"#BL10424",customer:"Kamola Rashidova",phone:"+998901234567",addr:"Yunusabad, 12A",items:"Luxury Rose Box × 1",amt:315000,status:"new",pay:"click",time:"5 min ago",gift:true,note:"Happy birthday dear!"},
-  {id:"#BL10423",customer:"Aziz Karimov",phone:"+998907654321",addr:"Chilonzor, 3B",items:"Crimson Romance × 2",amt:178000,status:"confirmed",pay:"payme",time:"18 min ago",gift:false,note:""},
-  {id:"#BL10422",customer:"Dilnoza Yusupova",phone:"+998991234567",addr:"Mirzo-Ulugbek, 7",items:"Teddy & Roses × 1",amt:180000,status:"delivering",pay:"uzum",time:"40 min ago",gift:true,note:"From your secret admirer"},
-  {id:"#BL10421",customer:"Sherzod Mirzayev",phone:"+998951234567",addr:"Sergeli, 22",items:"White Garden × 2",amt:145000,status:"delivered",pay:"cash",time:"1 hr ago",gift:false,note:""},
-  {id:"#BL10420",customer:"Nilufar Toshmatova",phone:"+998905678901",addr:"Bektemir, 5",items:"Pink Velvet × 1",amt:140000,status:"delivered",pay:"click",time:"2 hrs ago",gift:false,note:""},
-  {id:"#BL10419",customer:"Bobur Rahimov",phone:"+998901357924",addr:"Uchtepa, 8",items:"Orchid Dreams × 1",amt:255000,status:"cancelled",pay:"payme",time:"3 hrs ago",gift:true,note:""},
-];
-
-const initPayments = [
-  {id:"click",name:"Click",emoji:"⚡",color:"var(--click)",active:true,merchant_id:"12345",service_id:"67890",secret_key:"click_secret_key_here",fee:1.5,testMode:false,desc:"Uzbekistan's most popular payment gateway"},
-  {id:"payme",name:"Payme",emoji:"💳",color:"var(--payme)",active:true,merchant_id:"payme_merchant_id",secret_key:"payme_secret_key",fee:1.2,testMode:true,desc:"Secure card & wallet payments"},
-  {id:"uzum",name:"Uzum Pay",emoji:"🛍",color:"var(--uzum)",active:true,merchant_id:"uzum_mid",secret_key:"uzum_secret",fee:1.8,testMode:false,desc:"Uzum Bank integrated payments"},
-  {id:"cash",name:"Cash on Delivery",emoji:"💵",color:"var(--sage)",active:true,merchant_id:"",secret_key:"",fee:0,testMode:false,desc:"Driver collects payment at door"},
-];
-
-const initCategories = [
-  {id:"Roses",label:"Roses",emoji:"🌹",active:true,order:1},
-  {id:"Bouquets",label:"Bouquets",emoji:"💐",active:true,order:2},
-  {id:"Premium",label:"Premium",emoji:"✨",active:true,order:3},
-  {id:"Gifts",label:"Gifts",emoji:"🎁",active:true,order:4},
-];
+/* Демо-массивов initProducts/initOrders/initCategories/initPayments здесь
+   больше нет: при недоступном сервере они делали админку похожей на рабочую,
+   а клик по фейковому заказу отправлял PATCH /orders/undefined/status/.
+   Все данные приходят с бэкенда. */
 
 const GRADIENTS = [
   "linear-gradient(140deg,#FAE0E8,#EFA8BC)",
@@ -147,9 +242,9 @@ function Badge({ color, bg, children, style={} }) {
   return <span style={{ display:"inline-flex", alignItems:"center", gap:4, fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.06em", textTransform:"uppercase", padding:"3px 9px", borderRadius:50, background: bg || "rgba(255,255,255,0.08)", color: color || "var(--tx-2)", ...style }}>{children}</span>;
 }
 
-function Toggle({ on, onChange }) {
+function Toggle({ on, onChange, disabled = false }) {
   return (
-    <div onClick={onChange} style={{ width:40, height:22, borderRadius:11, background: on ? "var(--sage)" : "var(--surface3)", cursor:"pointer", position:"relative", transition:"background .2s", flexShrink:0 }}>
+    <div onClick={disabled ? undefined : onChange} style={{ width:40, height:22, borderRadius:11, background: on ? "var(--sage)" : "var(--surface3)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.5 : 1, position:"relative", transition:"background .2s", flexShrink:0 }}>
       <div style={{ position:"absolute", top:3, left: on ? 21 : 3, width:16, height:16, borderRadius:"50%", background:"#fff", transition:"left .2s", boxShadow:"0 1px 4px rgba(0,0,0,.3)" }}/>
     </div>
   );
@@ -198,7 +293,7 @@ function Select({ label, value, onChange, options }) {
   );
 }
 
-function Btn({ children, variant="primary", onClick, style={}, small=false }) {
+function Btn({ children, variant="primary", onClick, style={}, small=false, disabled=false }) {
   const variants = {
     primary: { background:"var(--rose)", color:"#fff" },
     ghost: { background:"transparent", color:"var(--tx-2)", border:"1px solid var(--border2)" },
@@ -207,7 +302,7 @@ function Btn({ children, variant="primary", onClick, style={}, small=false }) {
     surface: { background:"var(--surface3)", color:"var(--tx)" },
   };
   return (
-    <button onClick={onClick} style={{ display:"inline-flex", alignItems:"center", justifyContent:"center", gap:6, padding: small ? "5px 12px" : "9px 18px", borderRadius:"var(--r-sm)", fontSize: small ? "0.72rem" : "0.82rem", fontWeight:600, transition:"all .15s", ...variants[variant], ...style }}>
+    <button onClick={onClick} disabled={disabled} style={{ display:"inline-flex", alignItems:"center", justifyContent:"center", gap:6, padding: small ? "5px 12px" : "9px 18px", borderRadius:"var(--r-sm)", fontSize: small ? "0.72rem" : "0.82rem", fontWeight:600, transition:"all .15s", ...variants[variant], ...(disabled ? { opacity:0.5, cursor:"not-allowed" } : null), ...style }}>
       {children}
     </button>
   );
@@ -324,7 +419,7 @@ function Dashboard({ products, orders }) {
             <Badge color="var(--rose)">{newOrders} new</Badge>
           </div>
           {orders.slice(0,5).map(o => {
-            const sc = {new:{c:"var(--warn)",l:"New"},confirmed:{c:"var(--blue)",l:"Confirmed"},delivering:{c:"var(--violet)",l:"On Way"},delivered:{c:"var(--success)",l:"Done"},cancelled:{c:"var(--danger)",l:"Cancelled"}};
+            const st = statusMeta(o.status);
             return (
               <div key={o.id} style={{ padding:"10px 16px", borderBottom:"1px solid var(--border)", display:"flex", alignItems:"center", gap:10 }}>
                 <div style={{ flex:1 }}>
@@ -332,7 +427,7 @@ function Dashboard({ products, orders }) {
                   <div style={{ fontSize:"0.68rem", color:"var(--tx-3)" }}>{o.id} · {o.time}</div>
                 </div>
                 <div style={{ fontSize:"0.78rem", fontFamily:"'DM Mono',monospace", color:"var(--rose)" }}>{fmtShort(o.amt)}</div>
-                <Badge color={sc[o.status].c}>{sc[o.status].l}</Badge>
+                <Badge color={st.c}>{st.l}</Badge>
               </div>
             );
           })}
@@ -395,7 +490,7 @@ function Dashboard({ products, orders }) {
 const var_r = (n=14) => n+"px";
 
 /* ── PRODUCTS ── */
-function Products({ products, setProducts, categories }) {
+function Products({ products, setProducts, categories, notify, track }) {
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [editing, setEditing] = useState(null);
@@ -404,6 +499,11 @@ function Products({ products, setProducts, categories }) {
 
   const blank = { name:"", cat: categories[0]?.id||"Roses", price:"", cost:"", stock:"", desc:"", emoji:"🌸", grad:GRADIENTS[0], pop:false, active:true };
   const [form, setForm] = useState(blank);
+  const [photoFile, setPhotoFile] = useState(null);
+  const [photoPreview, setPhotoPreview] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState("");
+  const [busyId, setBusyId] = useState(null);
 
   const filtered = products.filter(p => {
     const matchCat = catFilter==="all" || p.cat===catFilter;
@@ -411,27 +511,82 @@ function Products({ products, setProducts, categories }) {
     return matchCat && matchSearch;
   });
 
-  const openEdit = p => { setForm({...p, price:p.price, cost:p.cost, stock:p.stock}); setEditing(p.id); };
-  const openAdd = () => { setForm(blank); setAdding(true); };
-  const closeModal = () => { setEditing(null); setAdding(false); };
+  const resetPhoto = () => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(null); setPhotoPreview(null);
+  };
+  const pickPhoto = (file) => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoFile(file || null);
+    setPhotoPreview(file ? URL.createObjectURL(file) : null);
+  };
 
-  const saveProduct = () => {
-    const updated = { ...form, price: +form.price, cost: +form.cost, stock: +form.stock };
-    if (adding) {
-      setProducts(prev => [...prev, { ...updated, id: Date.now() }]);
-    } else {
-      setProducts(prev => prev.map(p => p.id===editing ? updated : p));
+  const openEdit = p => { setForm({...p}); setEditing(p.id); setFormErr(""); resetPhoto(); };
+  const openAdd = () => { setForm(blank); setAdding(true); setFormErr(""); resetPhoto(); };
+  const closeModal = () => { setEditing(null); setAdding(false); setFormErr(""); resetPhoto(); };
+
+  /* С ожиданием ответа: состояние обновляется из ответа сервера, поэтому id
+     всегда настоящий. При ошибке модалка остаётся открытой с введёнными данными. */
+  const saveProduct = async () => {
+    const invalid = validateProduct(form);
+    if (invalid) { setFormErr(invalid); return; }
+    setFormErr(""); setSaving(true);
+    try {
+      const fields = denormaliseProduct(form);
+      let payload = fields;
+      if (photoFile) {
+        // Фото уходит только через multipart — JSON-телом файл не передать.
+        payload = new FormData();
+        Object.entries(fields).forEach(([k, v]) => payload.append(k, v === null ? "" : v));
+        payload.append("photo", photoFile);
+      }
+      const saved = await track(() =>
+        adding ? api.createProduct(payload) : api.updateProduct(editing, payload));
+      const row = normaliseProduct(saved);
+      setProducts(prev => adding ? [...prev, row] : prev.map(p => p.id===editing ? row : p));
+      closeModal();
+      notify(adding ? "Товар создан" : "Изменения сохранены", "ok");
+    } catch (e) {
+      setFormErr(e.message);
+    } finally {
+      setSaving(false);
     }
-    closeModal();
   };
 
-  const deleteProduct = id => {
-    setProducts(prev => prev.filter(p => p.id!==id));
-    setConfirm(null);
+  const deleteProduct = async (id) => {
+    setBusyId(id);
+    try {
+      await track(() => api.deleteProduct(id));
+      setProducts(prev => prev.filter(p => p.id!==id));
+      setConfirm(null);
+      notify("Товар удалён", "ok");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusyId(null);
+    }
   };
 
-  const toggleActive = id => setProducts(prev => prev.map(p => p.id===id ? {...p, active:!p.active} : p));
-  const togglePop = id => setProducts(prev => prev.map(p => p.id===id ? {...p, pop:!p.pop} : p));
+  /* Тумблеры — оптимистично с откатом: одно поле, частые клики, а сервер
+     инвертирует собственное значение, поэтому два администратора не затрут
+     друг друга устаревшим состоянием. */
+  const flip = async (id, field, call, resKey) => {
+    if (busyId === id) return;
+    const before = products.find(p => p.id===id)?.[field];
+    setBusyId(id);
+    setProducts(prev => prev.map(p => p.id===id ? {...p, [field]: !p[field]} : p));
+    try {
+      const res = await track(() => call(id));
+      setProducts(prev => prev.map(p => p.id===id ? {...p, [field]: res[resKey]} : p));
+    } catch (e) {
+      setProducts(prev => prev.map(p => p.id===id ? {...p, [field]: before} : p));
+      notify(e.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+  const toggleActive = id => flip(id, "active", api.toggleActive,  "is_active");
+  const togglePop    = id => flip(id, "pop",    api.togglePopular, "is_popular");
 
   const margin = p => p.cost > 0 ? Math.round((p.price-p.cost)/p.price*100) : 0;
 
@@ -468,7 +623,11 @@ function Products({ products, setProducts, categories }) {
         {filtered.map((p,i) => (
           <div key={p.id} style={{ display:"grid", gridTemplateColumns:"2.5fr 1fr 1fr 1fr 0.8fr 0.8fr 120px", padding:"12px 16px", borderBottom: i<filtered.length-1 ? "1px solid var(--border)" : "none", alignItems:"center", opacity: p.active ? 1 : 0.5, transition:"opacity .2s" }}>
             <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-              <div style={{ width:40, height:40, borderRadius:10, background:p.grad, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.3rem", flexShrink:0 }}>{p.emoji}</div>
+              <div style={{ width:40, height:40, borderRadius:10, background:p.grad, overflow:"hidden", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.3rem", flexShrink:0 }}>
+                {p.photo
+                  ? <img src={p.photo} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }}/>
+                  : p.emoji}
+              </div>
               <div>
                 <div style={{ fontSize:"0.84rem", fontWeight:500, marginBottom:2 }}>{p.name}</div>
                 <div style={{ display:"flex", gap:4 }}>
@@ -481,9 +640,9 @@ function Products({ products, setProducts, categories }) {
             <div className="mono" style={{ fontSize:"0.78rem", color:"var(--tx-2)" }}>{p.cost.toLocaleString("ru-RU")}</div>
             <div style={{ fontSize:"0.78rem", color: margin(p) >= 40 ? "var(--success)" : margin(p) >= 25 ? "var(--warn)" : "var(--danger)" }} className="mono">{margin(p)}%</div>
             <div className="mono" style={{ fontSize:"0.78rem", color: p.stock<=5 ? "var(--danger)" : p.stock<=10 ? "var(--warn)" : "var(--tx-2)" }}>{p.stock}</div>
-            <Toggle on={p.active} onChange={()=>toggleActive(p.id)} />
+            <Toggle on={p.active} disabled={busyId===p.id} onChange={()=>toggleActive(p.id)} />
             <div style={{ display:"flex", gap:5, justifyContent:"flex-end" }}>
-              <Btn variant="ghost" small onClick={()=>togglePop(p.id)} style={{ padding:"5px 8px" }}>{p.pop?"★":"☆"}</Btn>
+              <Btn variant="ghost" small disabled={busyId===p.id} onClick={()=>togglePop(p.id)} style={{ padding:"5px 8px" }}>{p.pop?"★":"☆"}</Btn>
               <Btn variant="ghost" small onClick={()=>openEdit(p)}>Edit</Btn>
               <Btn variant="danger" small onClick={()=>setConfirm(p.id)}>Del</Btn>
             </div>
@@ -524,9 +683,42 @@ function Products({ products, setProducts, categories }) {
                 </label>
               ))}
             </div>
+            {/* Фото товара */}
+            <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+              <label style={{ fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", color:"var(--tx-2)" }}>
+                Фотография
+              </label>
+              <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+                <div style={{ width:78, height:98, borderRadius:10, overflow:"hidden", flexShrink:0,
+                  background:form.grad, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>
+                  {photoPreview || form.photo
+                    ? <img src={photoPreview || form.photo} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }}/>
+                    : (form.emoji || "🌸")}
+                </div>
+                <div style={{ display:"flex", flexDirection:"column", gap:6, flex:1 }}>
+                  <input type="file" accept="image/jpeg,image/png,image/webp"
+                    onChange={e => pickPhoto(e.target.files?.[0])}
+                    style={{ fontSize:"0.78rem", color:"var(--tx-2)" }}/>
+                  <span style={{ fontSize:"0.68rem", color:"var(--tx-3)" }}>
+                    JPEG, PNG или WebP, до 5 МБ. Если фото нет — на сайте покажется эмодзи на градиенте.
+                  </span>
+                  {photoFile && (
+                    <button type="button" onClick={resetPhoto}
+                      style={{ fontSize:"0.7rem", color:"var(--danger)", alignSelf:"flex-start" }}>
+                      Убрать выбранный файл
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Preview */}
             <div style={{ background:"var(--surface2)", borderRadius:12, padding:14, display:"flex", alignItems:"center", gap:12 }}>
-              <div style={{ width:56, height:56, borderRadius:12, background:form.grad, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>{form.emoji||"🌸"}</div>
+              <div style={{ width:56, height:56, borderRadius:12, background:form.grad, overflow:"hidden", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>
+                {photoPreview || form.photo
+                  ? <img src={photoPreview || form.photo} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }}/>
+                  : (form.emoji || "🌸")}
+              </div>
               <div>
                 <div style={{ fontSize:"0.9rem", fontWeight:600, marginBottom:2 }}>{form.name||"Product Name"}</div>
                 <div style={{ fontSize:"0.72rem", color:"var(--tx-2)", marginBottom:4 }}>{form.desc?.slice(0,60)||"Description…"}</div>
@@ -536,9 +728,19 @@ function Products({ products, setProducts, categories }) {
                 </div>
               </div>
             </div>
+
+            {formErr && (
+              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.3)",
+                color:"var(--danger)", borderRadius:10, padding:"10px 14px", fontSize:"0.8rem" }}>
+                ⚠️ {formErr}
+              </div>
+            )}
+
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end", paddingTop:4 }}>
-              <Btn variant="ghost" onClick={closeModal}>Cancel</Btn>
-              <Btn onClick={saveProduct}>{adding ? "Add Product" : "Save Changes"}</Btn>
+              <Btn variant="ghost" onClick={closeModal} disabled={saving}>Cancel</Btn>
+              <Btn onClick={saveProduct} disabled={saving}>
+                {saving ? "Сохраняем…" : adding ? "Add Product" : "Save Changes"}
+              </Btn>
             </div>
           </div>
         </Modal>
@@ -550,7 +752,9 @@ function Products({ products, setProducts, categories }) {
             <p style={{ fontSize:"0.84rem", color:"var(--tx-2)", marginBottom:16, lineHeight:1.6 }}>Are you sure you want to delete <strong style={{color:"var(--tx)"}}>{products.find(p=>p.id===confirm)?.name}</strong>? This cannot be undone.</p>
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end" }}>
               <Btn variant="ghost" onClick={()=>setConfirm(null)}>Cancel</Btn>
-              <Btn variant="danger" onClick={()=>deleteProduct(confirm)}>Delete</Btn>
+              <Btn variant="danger" disabled={busyId===confirm} onClick={()=>deleteProduct(confirm)}>
+                {busyId===confirm ? "Удаляем…" : "Delete"}
+              </Btn>
             </div>
           </div>
         </Modal>
@@ -560,24 +764,36 @@ function Products({ products, setProducts, categories }) {
 }
 
 /* ── ORDERS ── */
-function Orders({ orders, setOrders }) {
+function Orders({ orders, setOrders, notify, track }) {
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState(null);
-  const [notif, setNotif] = useState({});
+  const [busy, setBusy] = useState({});
 
   const statuses = ["all","new","confirmed","delivering","delivered","cancelled"];
-  const sc = {new:{c:"var(--warn)",l:"New",next:"confirmed"},confirmed:{c:"var(--blue)",l:"Confirmed",next:"delivering"},delivering:{c:"var(--violet)",l:"On Way",next:"delivered"},delivered:{c:"var(--success)",l:"Done",next:null},cancelled:{c:"var(--danger)",l:"Cancelled",next:null}};
-  const payIcons = {click:"⚡",payme:"💳",uzum:"🛍",cash:"💵"};
-  const payColors = {click:"var(--click)",payme:"var(--payme)",uzum:"var(--uzum)",cash:"var(--sage)"};
-
   const filtered = filter==="all" ? orders : orders.filter(o=>o.status===filter);
-  const advance = id => setOrders(prev=>prev.map(o=>{if(o.id!==id)return o;const nxt=sc[o.status].next;return nxt?{...o,status:nxt}:o;}));
-  const cancel = id => setOrders(prev=>prev.map(o=>o.id===id?{...o,status:"cancelled"}:o));
 
-  const sendNotif = id => {
-    setNotif(prev=>({...prev,[id]:true}));
-    setTimeout(()=>setNotif(prev=>({...prev,[id]:false})),2200);
+  /* Только с ожиданием ответа, без оптимистичности: /status/ возвращает заказ
+     целиком, и записанное состояние совпадёт с тем, что придёт следующим
+     опросом — иначе строка «сама откатывалась» бы через 30 секунд. */
+  const setStatus = async (o, next) => {
+    if (!next || busy[o.id]) return;
+    if (o._id == null) { notify("У этой строки нет серверного id — обновите страницу."); return; }
+    setBusy(b => ({ ...b, [o.id]: true }));
+    try {
+      // Мутации идут по числовому _id: o.id — это order_number вида #BL10424,
+      // по нему роутер вернёт 404.
+      const updated = await track(() => api.updateOrderStatus(o._id, next));
+      setOrders(prev => prev.map(x => x._id === updated.id ? normaliseOrder(updated) : x));
+      notify(`${o.id} → ${statusMeta(next).l}`, "ok");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(b => ({ ...b, [o.id]: false }));
+    }
   };
+
+  const advance = o => setStatus(o, statusMeta(o.status).next);
+  const cancel  = o => setStatus(o, "cancelled");
 
   return (
     <div className="fade">
@@ -593,8 +809,8 @@ function Orders({ orders, setOrders }) {
         {statuses.map(s => {
           const count = s==="all" ? orders.length : orders.filter(o=>o.status===s).length;
           return (
-            <button key={s} onClick={()=>setFilter(s)} style={{ padding:"6px 13px", borderRadius:"var(--r-sm)", fontSize:"0.75rem", fontWeight:500, background: filter===s ? (s==="all" ? "var(--rose)" : sc[s]?.c||"var(--rose)") : "var(--surface)", color: filter===s ? "#fff" : "var(--tx-2)", border:`1px solid ${filter===s ? "transparent" : "var(--border)"}`, cursor:"pointer", transition:"all .15s", textTransform:"capitalize" }}>
-              {s==="all"?"All":sc[s]?.l} {count > 0 && <span style={{ opacity:0.7 }}>({count})</span>}
+            <button key={s} onClick={()=>setFilter(s)} style={{ padding:"6px 13px", borderRadius:"var(--r-sm)", fontSize:"0.75rem", fontWeight:500, background: filter===s ? (s==="all" ? "var(--rose)" : statusMeta(s).c) : "var(--surface)", color: filter===s ? "#fff" : "var(--tx-2)", border:`1px solid ${filter===s ? "transparent" : "var(--border)"}`, cursor:"pointer", transition:"all .15s", textTransform:"capitalize" }}>
+              {s==="all"?"All":statusMeta(s).l} {count > 0 && <span style={{ opacity:0.7 }}>({count})</span>}
             </button>
           );
         })}
@@ -613,14 +829,11 @@ function Orders({ orders, setOrders }) {
               </div>
               <div style={{ fontSize:"0.72rem", color:"var(--tx-2)" }}>{o.items}</div>
               <div className="mono" style={{ fontSize:"0.78rem", color:"var(--rose)" }}>{o.amt.toLocaleString("ru-RU")}</div>
-              <div style={{ fontSize:"0.7rem" }}><Badge color={payColors[o.pay]}>{payIcons[o.pay]} {o.pay}</Badge></div>
+              <div style={{ fontSize:"0.7rem" }}><Badge color={payMeta(o.pay).c}>{payMeta(o.pay).i} {payMeta(o.pay).l}</Badge></div>
               <div style={{ fontSize:"0.65rem", color:"var(--tx-3)" }}>{o.time}</div>
-              <Badge color={sc[o.status].c}>{sc[o.status].l}</Badge>
+              <Badge color={statusMeta(o.status).c}>{statusMeta(o.status).l}</Badge>
               <div style={{ display:"flex", gap:5, justifyContent:"flex-end" }}>
                 <Btn variant="ghost" small onClick={()=>setSelected(selected===o.id?null:o.id)}>Details</Btn>
-                <Btn variant="surface" small onClick={()=>sendNotif(o.id)} style={{ fontSize:"0.65rem", color: notif[o.id] ? "var(--success)" : "var(--blue)" }}>
-                  {notif[o.id] ? "✓ Sent" : "🤖 Notify"}
-                </Btn>
               </div>
             </div>
             {/* Expanded detail */}
@@ -631,16 +844,21 @@ function Orders({ orders, setOrders }) {
                   <div><div style={{ fontSize:"0.62rem", color:"var(--tx-3)", marginBottom:3, textTransform:"uppercase", letterSpacing:"0.06em" }}>Address</div><div style={{ fontSize:"0.8rem" }}>{o.addr}</div></div>
                   {o.note && <div><div style={{ fontSize:"0.62rem", color:"var(--tx-3)", marginBottom:3, textTransform:"uppercase", letterSpacing:"0.06em" }}>Gift Message</div><div style={{ fontSize:"0.8rem", fontStyle:"italic", color:"var(--rose)" }}>"{o.note}"</div></div>}
                 </div>
-                <div style={{ display:"flex", gap:6 }}>
-                  {sc[o.status].next && (
-                    <Btn variant="success" small onClick={()=>advance(o.id)}>
-                      → Mark as {sc[sc[o.status].next]?.l}
+                <div style={{ display:"flex", gap:6, alignItems:"center" }}>
+                  {statusMeta(o.status).next && (
+                    <Btn variant="success" small disabled={busy[o.id]} onClick={()=>advance(o)}>
+                      → Mark as {statusMeta(statusMeta(o.status).next).l}
                     </Btn>
                   )}
                   {o.status!=="cancelled" && o.status!=="delivered" && (
-                    <Btn variant="danger" small onClick={()=>cancel(o.id)}>Cancel Order</Btn>
+                    <Btn variant="danger" small disabled={busy[o.id]} onClick={()=>cancel(o)}>Cancel Order</Btn>
                   )}
-                  <Btn variant="ghost" small onClick={()=>sendNotif(o.id)}>🤖 Send Telegram Update</Btn>
+                  {/* Кнопки «🤖 Notify» больше нет: за ней не стояло эндпоинта, это был
+                      таймер на 2.2 секунды, рисовавший «✓ Sent». Уведомление в Telegram
+                      и так уходит на сервере внутри update_status. */}
+                  <span style={{ fontSize:"0.68rem", color:"var(--tx-3)" }}>
+                    {busy[o.id] ? "Сохраняем…" : "Смена статуса уведомит клиента в Telegram"}
+                  </span>
                 </div>
               </div>
             )}
@@ -653,22 +871,68 @@ function Orders({ orders, setOrders }) {
 }
 
 /* ── CATEGORIES ── */
-function CategoriesPage({ categories, setCategories, products }) {
+function CategoriesPage({ categories, setCategories, products, notify, track, reload }) {
   const [editing, setEditing] = useState(null);
   const [adding, setAdding] = useState(false);
-  const blank = { id:"", label:"", emoji:"🌿", active:true, order: categories.length+1 };
+  const [confirm, setConfirm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState("");
+  const nextOrder = categories.reduce((m, c) => Math.max(m, c.order || 0), 0) + 1;
+  const blank = { id:"", label:"", emoji:"🌿", active:true, order: nextOrder };
   const [form, setForm] = useState(blank);
 
-  const openEdit = c => { setForm({...c}); setEditing(c.id); };
-  const openAdd = () => { setForm(blank); setAdding(true); };
-  const close = () => { setEditing(null); setAdding(false); };
-  const save = () => {
-    if (adding) setCategories(prev=>[...prev,{...form,id:form.id||form.label.toLowerCase()}]);
-    else setCategories(prev=>prev.map(c=>c.id===editing?form:c));
-    close();
+  const openEdit = c => { setForm({...c}); setEditing(c.id); setFormErr(""); };
+  const openAdd = () => { setForm({ ...blank, order: nextOrder }); setAdding(true); setFormErr(""); };
+  const close = () => { setEditing(null); setAdding(false); setFormErr(""); };
+
+  const save = async () => {
+    const id = (form.id || form.label).trim().toLowerCase();
+    if (!form.label.trim() || !id) { setFormErr("Заполните название и идентификатор."); return; }
+    setFormErr(""); setSaving(true);
+    const body = { label: form.label.trim(), emoji: form.emoji, order: toInt(form.order), active: !!form.active };
+    try {
+      // При правке id не отправляем: он записываемый pk, и его изменение
+      // заставило бы Django создать вторую строку вместо переименования.
+      const saved = adding
+        ? await track(() => api.createCategory({ id, ...body }))
+        : await track(() => api.updateCategory(editing, body));
+      setCategories(prev => adding ? [...prev, saved] : prev.map(c => c.id===editing ? saved : c));
+      close();
+      notify(adding ? "Категория создана" : "Категория обновлена", "ok");
+    } catch (e) {
+      setFormErr(e.message);
+    } finally {
+      setSaving(false);
+    }
   };
-  const remove = id => setCategories(prev=>prev.filter(c=>c.id!==id));
-  const toggle = id => setCategories(prev=>prev.map(c=>c.id===id?{...c,active:!c.active}:c));
+
+  const remove = async (id) => {
+    setSaving(true);
+    try {
+      await track(() => api.deleteCategory(id));
+      setCategories(prev => prev.filter(c => c.id!==id));
+      setConfirm(null);
+      // Товары этой категории получили category=NULL (on_delete=SET_NULL),
+      // поэтому перечитываем всё, иначе таблица товаров покажет старую категорию.
+      await reload();
+      notify("Категория удалена", "ok");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggle = async (c) => {
+    const before = c.active;
+    setCategories(prev => prev.map(x => x.id===c.id ? {...x, active:!x.active} : x));
+    try {
+      await track(() => api.updateCategory(c.id, { active: !before }));
+    } catch (e) {
+      setCategories(prev => prev.map(x => x.id===c.id ? {...x, active:before} : x));
+      notify(e.message);
+    }
+  };
 
   return (
     <div className="fade">
@@ -689,9 +953,9 @@ function CategoriesPage({ categories, setCategories, products }) {
                 <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, marginBottom:2 }}>{c.label}</div>
                 <div style={{ fontSize:"0.72rem", color:"var(--tx-3)" }}>{count} products · Order #{c.order}</div>
               </div>
-              <Toggle on={c.active} onChange={()=>toggle(c.id)}/>
+              <Toggle on={c.active} onChange={()=>toggle(c)}/>
               <Btn variant="ghost" small onClick={()=>openEdit(c)}>Edit</Btn>
-              <Btn variant="danger" small onClick={()=>remove(c.id)}>Del</Btn>
+              <Btn variant="danger" small onClick={()=>setConfirm(c)}>Del</Btn>
             </div>
           );
         })}
@@ -706,9 +970,37 @@ function CategoriesPage({ categories, setCategories, products }) {
             <label style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer", fontSize:"0.82rem" }}>
               <Toggle on={form.active} onChange={()=>setForm(f=>({...f,active:!f.active}))}/> Active on storefront
             </label>
+            {formErr && (
+              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.3)",
+                color:"var(--danger)", borderRadius:10, padding:"10px 14px", fontSize:"0.8rem" }}>
+                ⚠️ {formErr}
+              </div>
+            )}
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end" }}>
-              <Btn variant="ghost" onClick={close}>Cancel</Btn>
-              <Btn onClick={save}>{adding?"Add":"Save"}</Btn>
+              <Btn variant="ghost" onClick={close} disabled={saving}>Cancel</Btn>
+              <Btn onClick={save} disabled={saving}>{saving ? "Сохраняем…" : adding?"Add":"Save"}</Btn>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {confirm && (
+        <Modal title="Удалить категорию" onClose={()=>setConfirm(null)}>
+          <div style={{ padding:20 }}>
+            <p style={{ fontSize:"0.84rem", color:"var(--tx-2)", marginBottom:16, lineHeight:1.6 }}>
+              Удалить <strong style={{color:"var(--tx)"}}>{confirm.label}</strong>?
+              {products.filter(p=>p.cat===confirm.id).length > 0 && (
+                <> <br/><br/>
+                <strong style={{color:"var(--warn)"}}>
+                  {products.filter(p=>p.cat===confirm.id).length} товаров потеряют категорию
+                </strong> — сами товары останутся, но попадут только в раздел «Все».</>
+              )}
+            </p>
+            <div style={{ display:"flex", gap:8, justifyContent:"flex-end" }}>
+              <Btn variant="ghost" onClick={()=>setConfirm(null)} disabled={saving}>Cancel</Btn>
+              <Btn variant="danger" onClick={()=>remove(confirm.id)} disabled={saving}>
+                {saving ? "Удаляем…" : "Delete"}
+              </Btn>
             </div>
           </div>
         </Modal>
@@ -718,14 +1010,49 @@ function CategoriesPage({ categories, setCategories, products }) {
 }
 
 /* ── PAYMENTS ── */
-function Payments({ payments, setPayments }) {
+function Payments({ payments, setPayments, notify, track }) {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(null);
-  const [showKey, setShowKey] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState("");
 
-  const toggle = id => setPayments(prev=>prev.map(p=>p.id===id?{...p,active:!p.active}:p));
-  const openEdit = p => { setForm({...p}); setEditing(p.id); };
-  const save = () => { setPayments(prev=>prev.map(p=>p.id===editing?form:p)); setEditing(null); };
+  const toggle = async (p) => {
+    const before = p.active;
+    setPayments(prev => prev.map(x => x.id===p.id ? {...x, active:!x.active} : x));
+    try {
+      await track(() => api.updatePayment(p.id, { active: !before }));
+    } catch (e) {
+      setPayments(prev => prev.map(x => x.id===p.id ? {...x, active:before} : x));
+      notify(e.message);
+    }
+  };
+
+  // secret_key приходить с сервера не может — в поле всегда пусто, и пустое
+  // значение при сохранении означает «оставить текущий ключ как есть».
+  const openEdit = p => { setForm({ ...p, secret_key: "" }); setEditing(p.id); setFormErr(""); };
+
+  const save = async () => {
+    setFormErr(""); setSaving(true);
+    try {
+      const saved = await track(() => api.updatePayment(editing, {
+        name: form.name,
+        emoji: form.emoji,
+        description: form.description || "",
+        merchant_id: form.merchant_id || "",
+        service_id: form.service_id || "",
+        secret_key: form.secret_key || "",
+        fee: form.fee,
+        test_mode: !!form.test_mode,
+      }));
+      setPayments(prev => prev.map(p => p.id===editing ? saved : p));
+      setEditing(null);
+      notify("Настройки платёжной системы сохранены", "ok");
+    } catch (e) {
+      setFormErr(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const colors = {click:"var(--click)",payme:"var(--payme)",uzum:"var(--uzum)",cash:"var(--sage)"};
   const bgs = {click:"rgba(74,122,255,0.1)",payme:"rgba(0,170,255,0.1)",uzum:"rgba(155,74,224,0.1)",cash:"rgba(114,180,138,0.1)"};
@@ -745,31 +1072,34 @@ function Payments({ payments, setPayments }) {
               <div style={{ flex:1 }}>
                 <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:3 }}>
                   <span style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:"1rem", color:colors[p.id] }}>{p.name}</span>
-                  {p.testMode && <Badge color="var(--warn)">TEST MODE</Badge>}
+                  {p.test_mode && <Badge color="var(--warn)">TEST MODE</Badge>}
                   {p.active ? <Badge color="var(--success)">Active</Badge> : <Badge>Disabled</Badge>}
                 </div>
-                <div style={{ fontSize:"0.72rem", color:"var(--tx-2)" }}>{p.desc}</div>
-                {p.fee > 0 && <div style={{ fontSize:"0.65rem", color:"var(--tx-3)", marginTop:2 }}>{p.fee}% transaction fee</div>}
+                <div style={{ fontSize:"0.72rem", color:"var(--tx-2)" }}>{p.description}</div>
+                {+p.fee > 0 && <div style={{ fontSize:"0.65rem", color:"var(--tx-3)", marginTop:2 }}>{p.fee}% transaction fee</div>}
               </div>
               <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-                <Toggle on={p.active} onChange={()=>toggle(p.id)}/>
+                <Toggle on={p.active} onChange={()=>toggle(p)}/>
                 <Btn variant="ghost" small onClick={()=>openEdit(p)}>Configure</Btn>
               </div>
             </div>
 
-            {p.merchant_id && p.active && (
+            {p.id !== "cash" && (
               <div style={{ padding:"10px 20px 14px", borderTop:"1px solid var(--border)", display:"grid", gridTemplateColumns:"1fr 1fr", gap:10 }}>
                 <div>
                   <div style={{ fontSize:"0.6rem", color:"var(--tx-3)", marginBottom:3, textTransform:"uppercase", letterSpacing:"0.06em" }}>Merchant ID</div>
-                  <div className="mono" style={{ fontSize:"0.75rem", color:"var(--tx-2)", background:"var(--surface2)", padding:"5px 8px", borderRadius:6 }}>{p.merchant_id}</div>
+                  <div className="mono" style={{ fontSize:"0.75rem", color:"var(--tx-2)", background:"var(--surface2)", padding:"5px 8px", borderRadius:6 }}>
+                    {p.merchant_id || "— не задан —"}
+                  </div>
                 </div>
                 <div>
+                  {/* Ключ здесь не показывается и показан быть не может: API его
+                      не отдаёт, приходит только признак has_secret. Так ключи
+                      Click и Payme не попадают в браузер вообще. */}
                   <div style={{ fontSize:"0.6rem", color:"var(--tx-3)", marginBottom:3, textTransform:"uppercase", letterSpacing:"0.06em" }}>Secret Key</div>
-                  <div style={{ display:"flex", gap:4 }}>
-                    <div className="mono" style={{ flex:1, fontSize:"0.75rem", color:"var(--tx-2)", background:"var(--surface2)", padding:"5px 8px", borderRadius:6, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
-                      {showKey[p.id] ? p.secret_key : "•".repeat(Math.min(p.secret_key.length,20))}
-                    </div>
-                    <button onClick={()=>setShowKey(k=>({...k,[p.id]:!k[p.id]}))} style={{ padding:"0 7px", background:"var(--surface3)", borderRadius:6, fontSize:"0.75rem", cursor:"pointer", color:"var(--tx-2)" }}>{showKey[p.id]?"🙈":"👁"}</button>
+                  <div className="mono" style={{ fontSize:"0.75rem", background:"var(--surface2)", padding:"5px 8px", borderRadius:6,
+                    color: p.has_secret ? "var(--success)" : "var(--tx-3)" }}>
+                    {p.has_secret ? "🔒 ключ задан (не отображается)" : "— не задан —"}
                   </div>
                 </div>
               </div>
@@ -792,18 +1122,29 @@ function Payments({ payments, setPayments }) {
         <Modal title={`Configure ${form.name}`} onClose={()=>setEditing(null)}>
           <div style={{ padding:20, display:"flex", flexDirection:"column", gap:12 }}>
             {form.id!=="cash" && <>
-              <Input label="Merchant ID" value={form.merchant_id} onChange={e=>setForm(f=>({...f,merchant_id:e.target.value}))} placeholder="Your merchant ID"/>
+              <Input label="Merchant ID" value={form.merchant_id||""} onChange={e=>setForm(f=>({...f,merchant_id:e.target.value}))} placeholder="Your merchant ID"/>
               {form.id!=="uzum" && <Input label="Service ID" value={form.service_id||""} onChange={e=>setForm(f=>({...f,service_id:e.target.value}))} placeholder="Service ID (Click only)"/>}
-              <Input label="Secret Key" value={form.secret_key} onChange={e=>setForm(f=>({...f,secret_key:e.target.value}))} placeholder="Secret key" type="password"/>
-              <Input label="Transaction Fee (%)" type="number" value={form.fee} onChange={e=>setForm(f=>({...f,fee:+e.target.value}))} placeholder="1.5"/>
+              <div>
+                <Input label="Secret Key" value={form.secret_key} onChange={e=>setForm(f=>({...f,secret_key:e.target.value}))} type="password"
+                  placeholder={form.has_secret ? "Ключ задан — введите новый, чтобы заменить" : "Секретный ключ"}/>
+                <div style={{ fontSize:"0.66rem", color:"var(--tx-3)", marginTop:5, lineHeight:1.5 }}>
+                  Сервер не отдаёт сохранённый ключ обратно — поле всегда пустое.
+                  Оставьте пустым, чтобы не менять текущий.
+                </div>
+              </div>
+              <Input label="Transaction Fee (%)" type="number" value={form.fee} onChange={e=>setForm(f=>({...f,fee:e.target.value}))} placeholder="1.5"/>
               <label style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer", fontSize:"0.82rem" }}>
-                <Toggle on={form.testMode} onChange={()=>setForm(f=>({...f,testMode:!f.testMode}))}/> Test Mode (no real charges)
+                <Toggle on={form.test_mode} onChange={()=>setForm(f=>({...f,test_mode:!f.test_mode}))}/> Test Mode (no real charges)
               </label>
             </>}
-            <Textarea label="Description shown to customers" value={form.desc} onChange={e=>setForm(f=>({...f,desc:e.target.value}))} rows={2}/>
+            <Textarea label="Description shown to customers" value={form.description||""} onChange={e=>setForm(f=>({...f,description:e.target.value}))} rows={2}/>
+            {formErr && (
+              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.3)",
+                color:"var(--danger)", borderRadius:10, padding:"10px 14px", fontSize:"0.8rem" }}>⚠️ {formErr}</div>
+            )}
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end" }}>
-              <Btn variant="ghost" onClick={()=>setEditing(null)}>Cancel</Btn>
-              <Btn onClick={save}>Save Configuration</Btn>
+              <Btn variant="ghost" onClick={()=>setEditing(null)} disabled={saving}>Cancel</Btn>
+              <Btn onClick={save} disabled={saving}>{saving ? "Сохраняем…" : "Save Configuration"}</Btn>
             </div>
           </div>
         </Modal>
@@ -813,19 +1154,64 @@ function Payments({ payments, setPayments }) {
 }
 
 /* ── DELIVERY ── */
-function DeliveryPage() {
-  const [zones, setZones] = useState([
-    {id:1,name:"Central Tashkent",districts:"Yunusabad, Mirzo-Ulugbek, Shaykhantahur",fee:25000,time:"30–60 min",active:true},
-    {id:2,name:"Inner Districts",districts:"Chilonzor, Uchtepa, Yakkasaray, Yashnobod",fee:35000,time:"45–75 min",active:true},
-    {id:3,name:"Outer Districts",districts:"Sergeli, Bektemir, Kibray",fee:50000,time:"60–90 min",active:true},
-  ]);
-  const [settings, setSettings] = useState({ freeAbove:500000, taxiNote:"Delivery via licensed taxi service. Driver will call before arrival.", minOrder:50000, maxPerDay:30 });
+function DeliveryPage({ zones, setZones, settings, setSettings, notify, track }) {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [formErr, setFormErr] = useState("");
+  const [draft, setDraft] = useState(settings || {});
+  useEffect(() => { setDraft(settings || {}); }, [settings]);
 
-  const toggleZone = id => setZones(prev=>prev.map(z=>z.id===id?{...z,active:!z.active}:z));
-  const openEdit = z => { setForm({...z}); setEditing(z.id); };
-  const save = () => { setZones(prev=>prev.map(z=>z.id===editing?form:z)); setEditing(null); };
+  const toggleZone = async (z) => {
+    const before = z.active;
+    setZones(prev => prev.map(x => x.id===z.id ? {...x, active:!x.active} : x));
+    try {
+      await track(() => api.updateZone(z.id, { active: !before }));
+    } catch (e) {
+      setZones(prev => prev.map(x => x.id===z.id ? {...x, active:before} : x));
+      notify(e.message);
+    }
+  };
+
+  const openEdit = z => { setForm({...z}); setEditing(z.id); setFormErr(""); };
+
+  const save = async () => {
+    setFormErr(""); setSaving(true);
+    try {
+      const saved = await track(() => api.updateZone(editing, {
+        name: form.name,
+        districts: form.districts || "",
+        fee: toInt(form.fee),
+        time_estimate: form.time_estimate || "",
+      }));
+      setZones(prev => prev.map(z => z.id===editing ? saved : z));
+      setEditing(null);
+      notify("Зона доставки сохранена", "ok");
+    } catch (e) {
+      setFormErr(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveSettings = async () => {
+    setSaving(true);
+    try {
+      const saved = await track(() => api.updateSettings({
+        min_order: toInt(draft.min_order),
+        free_delivery_from: toInt(draft.free_delivery_from),
+        default_delivery_fee: toInt(draft.default_delivery_fee),
+        max_orders_per_day: toInt(draft.max_orders_per_day),
+        delivery_note: draft.delivery_note || "",
+      }));
+      setSettings(saved);
+      notify("Настройки доставки сохранены", "ok");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="fade">
@@ -842,14 +1228,14 @@ function DeliveryPage() {
                 <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:6 }}>
                   <div style={{ fontWeight:600, fontSize:"0.85rem" }}>{z.name}</div>
                   <div style={{ display:"flex", gap:6 }}>
-                    <Toggle on={z.active} onChange={()=>toggleZone(z.id)}/>
+                    <Toggle on={z.active} onChange={()=>toggleZone(z)}/>
                     <Btn variant="ghost" small onClick={()=>openEdit(z)}>Edit</Btn>
                   </div>
                 </div>
                 <div style={{ fontSize:"0.72rem", color:"var(--tx-2)", marginBottom:5 }}>{z.districts}</div>
                 <div style={{ display:"flex", gap:8 }}>
-                  <Badge color="var(--rose)">{z.fee.toLocaleString("ru-RU")} UZS</Badge>
-                  <Badge color="var(--tx-2)">⏱ {z.time}</Badge>
+                  <Badge color="var(--rose)">{(+z.fee || 0).toLocaleString("ru-RU")} UZS</Badge>
+                  <Badge color="var(--tx-2)">⏱ {z.time_estimate}</Badge>
                 </div>
               </div>
             ))}
@@ -858,11 +1244,12 @@ function DeliveryPage() {
         <div>
           <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, marginBottom:12, fontSize:"0.9rem" }}>⚙️ General Settings</div>
           <div style={{ background:"var(--surface)", border:"1px solid var(--border)", borderRadius:12, padding:16, display:"flex", flexDirection:"column", gap:12 }}>
-            <Input label="Free Delivery Above (UZS)" type="number" value={settings.freeAbove} onChange={e=>setSettings(s=>({...s,freeAbove:+e.target.value}))} placeholder="500000"/>
-            <Input label="Minimum Order (UZS)" type="number" value={settings.minOrder} onChange={e=>setSettings(s=>({...s,minOrder:+e.target.value}))} placeholder="50000"/>
-            <Input label="Max Orders Per Day" type="number" value={settings.maxPerDay} onChange={e=>setSettings(s=>({...s,maxPerDay:+e.target.value}))} placeholder="30"/>
-            <Textarea label="Delivery Note (shown to customers)" value={settings.taxiNote} onChange={e=>setSettings(s=>({...s,taxiNote:e.target.value}))} rows={3}/>
-            <Btn onClick={()=>{}}>Save Settings</Btn>
+            <Input label="Default Delivery Fee (UZS)" type="number" value={draft.default_delivery_fee ?? ""} onChange={e=>setDraft(s=>({...s,default_delivery_fee:e.target.value}))} placeholder="35000"/>
+            <Input label="Free Delivery Above (UZS)" type="number" value={draft.free_delivery_from ?? ""} onChange={e=>setDraft(s=>({...s,free_delivery_from:e.target.value}))} placeholder="500000"/>
+            <Input label="Minimum Order (UZS)" type="number" value={draft.min_order ?? ""} onChange={e=>setDraft(s=>({...s,min_order:e.target.value}))} placeholder="50000"/>
+            <Input label="Max Orders Per Day" type="number" value={draft.max_orders_per_day ?? ""} onChange={e=>setDraft(s=>({...s,max_orders_per_day:e.target.value}))} placeholder="30"/>
+            <Textarea label="Delivery Note (shown to customers)" value={draft.delivery_note ?? ""} onChange={e=>setDraft(s=>({...s,delivery_note:e.target.value}))} rows={3}/>
+            <Btn onClick={saveSettings} disabled={saving}>{saving ? "Сохраняем…" : "Save Settings"}</Btn>
           </div>
 
           <div style={{ marginTop:12, background:"var(--surface2)", borderRadius:12, padding:14, border:"1px solid var(--border)" }}>
@@ -878,11 +1265,15 @@ function DeliveryPage() {
           <div style={{ padding:20, display:"flex", flexDirection:"column", gap:12 }}>
             <Input label="Zone Name" value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))}/>
             <Textarea label="Districts (comma separated)" value={form.districts} onChange={e=>setForm(f=>({...f,districts:e.target.value}))} rows={2}/>
-            <Input label="Delivery Fee (UZS)" type="number" value={form.fee} onChange={e=>setForm(f=>({...f,fee:+e.target.value}))}/>
-            <Input label="Estimated Time" value={form.time} onChange={e=>setForm(f=>({...f,time:e.target.value}))} placeholder="30–60 min"/>
+            <Input label="Delivery Fee (UZS)" type="number" value={form.fee} onChange={e=>setForm(f=>({...f,fee:e.target.value}))}/>
+            <Input label="Estimated Time" value={form.time_estimate||""} onChange={e=>setForm(f=>({...f,time_estimate:e.target.value}))} placeholder="30–60 мин"/>
+            {formErr && (
+              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.3)",
+                color:"var(--danger)", borderRadius:10, padding:"10px 14px", fontSize:"0.8rem" }}>⚠️ {formErr}</div>
+            )}
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end" }}>
-              <Btn variant="ghost" onClick={()=>setEditing(null)}>Cancel</Btn>
-              <Btn onClick={save}>Save Zone</Btn>
+              <Btn variant="ghost" onClick={()=>setEditing(null)} disabled={saving}>Cancel</Btn>
+              <Btn onClick={save} disabled={saving}>{saving ? "Сохраняем…" : "Save Zone"}</Btn>
             </div>
           </div>
         </Modal>
@@ -892,12 +1283,35 @@ function DeliveryPage() {
 }
 
 /* ── SETTINGS ── */
-function SettingsPage() {
-  const [shop, setShop] = useState({ name:"Blossom", tagline:"Flowers in Tashkent", phone:"+998 90 123 45 67", whatsapp:"+998901234567", telegram:"@BlossomTashkentBot", adminTg:"@blossom_admin", address:"Tashkent, Uzbekistan", workHours:"09:00 – 21:00", lang:"ru" });
-  const [tg, setTg] = useState({ botToken:"7123456789:AAF-example-bot-token", adminChatId:"-1001234567890", notifyNew:true, notifyDelivered:true, customerTracking:true, adminUpdates:true });
-  const [saved, setSaved] = useState(false);
-  const [showToken, setShowToken] = useState(false);
-  const save = () => { setSaved(true); setTimeout(()=>setSaved(false), 2000); };
+function SettingsPage({ settings, setSettings, notify, track }) {
+  const [shop, setShop] = useState(settings || {});
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setShop(settings || {}); }, [settings]);
+
+  /* Раньше эта функция только зажигала «✓ Changes saved!» на две секунды и
+     ничего не сохраняла. Теперь она действительно пишет на сервер. */
+  const save = async () => {
+    setSaving(true);
+    try {
+      const saved = await track(() => api.updateSettings({
+        name: shop.name || "",
+        tagline: shop.tagline || "",
+        phone: shop.phone || "",
+        whatsapp: shop.whatsapp || "",
+        telegram_bot: shop.telegram_bot || "",
+        telegram_channel: shop.telegram_channel || "",
+        instagram: shop.instagram || "",
+        address: shop.address || "",
+        work_hours: shop.work_hours || "",
+      }));
+      setSettings(saved);
+      notify("Настройки магазина сохранены", "ok");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="fade">
@@ -909,12 +1323,13 @@ function SettingsPage() {
         {/* Shop info */}
         <div style={{ background:"var(--surface)", border:"1px solid var(--border)", borderRadius:14, padding:18, display:"flex", flexDirection:"column", gap:12 }}>
           <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, marginBottom:4 }}>🌸 Shop Info</div>
-          <Input label="Shop Name" value={shop.name} onChange={e=>setShop(s=>({...s,name:e.target.value}))}/>
-          <Input label="Tagline" value={shop.tagline} onChange={e=>setShop(s=>({...s,tagline:e.target.value}))}/>
-          <Input label="Phone" value={shop.phone} onChange={e=>setShop(s=>({...s,phone:e.target.value}))}/>
-          <Input label="WhatsApp Number" value={shop.whatsapp} onChange={e=>setShop(s=>({...s,whatsapp:e.target.value}))} prefix="+"/>
-          <Input label="Address" value={shop.address} onChange={e=>setShop(s=>({...s,address:e.target.value}))}/>
-          <Input label="Working Hours" value={shop.workHours} onChange={e=>setShop(s=>({...s,workHours:e.target.value}))}/>
+          <Input label="Shop Name" value={shop.name ?? ""} onChange={e=>setShop(s=>({...s,name:e.target.value}))}/>
+          <Input label="Tagline" value={shop.tagline ?? ""} onChange={e=>setShop(s=>({...s,tagline:e.target.value}))}/>
+          <Input label="Phone" value={shop.phone ?? ""} onChange={e=>setShop(s=>({...s,phone:e.target.value}))}/>
+          <Input label="WhatsApp Number" value={shop.whatsapp ?? ""} onChange={e=>setShop(s=>({...s,whatsapp:e.target.value}))}/>
+          <Input label="Instagram" value={shop.instagram ?? ""} onChange={e=>setShop(s=>({...s,instagram:e.target.value}))}/>
+          <Input label="Address" value={shop.address ?? ""} onChange={e=>setShop(s=>({...s,address:e.target.value}))}/>
+          <Input label="Working Hours" value={shop.work_hours ?? ""} onChange={e=>setShop(s=>({...s,work_hours:e.target.value}))}/>
         </div>
 
         {/* Telegram bot */}
@@ -924,30 +1339,18 @@ function SettingsPage() {
             <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700 }}>Telegram Bot</div>
             <div style={{ width:8, height:8, borderRadius:"50%", background:"var(--success)", boxShadow:"0 0 0 2px rgba(74,200,138,.2)", animation:"pulse 1.5s infinite" }}/>
           </div>
-          <div>
-            <label style={{ fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", color:"var(--tx-2)", marginBottom:5, display:"block" }}>Bot Token</label>
-            <div style={{ display:"flex", gap:6 }}>
-              <div style={{ flex:1, background:"var(--surface3)", border:"1px solid var(--border)", borderRadius:"var(--r-sm)", padding:"9px 12px" }}>
-                <span className="mono" style={{ fontSize:"0.75rem", color:"var(--tx-2)" }}>{showToken ? tg.botToken : "•".repeat(20) + tg.botToken.slice(-8)}</span>
-              </div>
-              <button onClick={()=>setShowToken(s=>!s)} style={{ padding:"0 10px", background:"var(--surface3)", border:"1px solid var(--border)", borderRadius:"var(--r-sm)", cursor:"pointer", color:"var(--tx-2)", fontSize:"0.8rem" }}>{showToken?"🙈":"👁"}</button>
-            </div>
+          {/* Токен бота здесь не показывается и не редактируется: он живёт в
+              backend/.env и в браузер попадать не должен. Раньше на этом месте
+              был захардкоженный фальшивый токен с кнопкой «показать». */}
+          <div style={{ background:"var(--surface2)", borderRadius:10, padding:"11px 13px", fontSize:"0.73rem", color:"var(--tx-2)", lineHeight:1.6 }}>
+            🔒 <strong style={{ color:"var(--tx)" }}>Токен бота и Admin Chat ID</strong> задаются в файле
+            <span className="mono" style={{ color:"var(--rose)" }}> backend/.env</span> —
+            <span className="mono" style={{ fontSize:"0.7rem" }}> TELEGRAM_BOT_TOKEN</span>,
+            <span className="mono" style={{ fontSize:"0.7rem" }}> TELEGRAM_ADMIN_CHAT_ID</span>.
+            Секреты не редактируются через браузер.
           </div>
-          <Input label="Admin Chat ID" value={tg.adminChatId} onChange={e=>setTg(t=>({...t,adminChatId:e.target.value}))} placeholder="-1001234567890"/>
-          <Input label="Customer Bot Username" value={shop.telegram} onChange={e=>setShop(s=>({...s,telegram:e.target.value}))}/>
-          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
-            <div style={{ fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", color:"var(--tx-2)", marginBottom:2 }}>Bot Features</div>
-            {[
-              {key:"notifyNew",label:"🔔 Notify admin on new orders"},
-              {key:"notifyDelivered",label:"✅ Notify admin on delivery"},
-              {key:"customerTracking",label:"📍 Customer order tracking"},
-              {key:"adminUpdates",label:"⚡ Admin can update status via bot"},
-            ].map(f => (
-              <label key={f.key} style={{ display:"flex", alignItems:"center", gap:8, cursor:"pointer", fontSize:"0.8rem", color:"var(--tx)" }}>
-                <Toggle on={tg[f.key]} onChange={()=>setTg(t=>({...t,[f.key]:!t[f.key]}))}/> {f.label}
-              </label>
-            ))}
-          </div>
+          <Input label="Customer Bot Username" value={shop.telegram_bot ?? ""} onChange={e=>setShop(s=>({...s,telegram_bot:e.target.value}))} placeholder="@BlossomTashkentBot"/>
+          <Input label="Channel" value={shop.telegram_channel ?? ""} onChange={e=>setShop(s=>({...s,telegram_channel:e.target.value}))} placeholder="@blossom_tashkent"/>
 
           <div style={{ background:"var(--surface2)", borderRadius:10, padding:"10px 12px", fontSize:"0.72rem", color:"var(--tx-2)", lineHeight:1.6 }}>
             <strong style={{ color:"#2AABEE" }}>Bot commands:</strong><br/>
@@ -959,8 +1362,7 @@ function SettingsPage() {
         </div>
       </div>
       <div style={{ marginTop:14, display:"flex", gap:8, justifyContent:"flex-end" }}>
-        {saved && <div style={{ display:"flex", alignItems:"center", gap:6, fontSize:"0.8rem", color:"var(--success)", animation:"fadeIn .2s" }}>✓ Changes saved!</div>}
-        <Btn onClick={save}>{saved ? "✓ Saved!" : "Save All Settings"}</Btn>
+        <Btn onClick={save} disabled={saving}>{saving ? "Сохраняем…" : "Save All Settings"}</Btn>
       </div>
     </div>
   );
@@ -969,61 +1371,96 @@ function SettingsPage() {
 /* ── APP ── */
 export default function App() {
   const [page, setPage] = useState("dashboard");
-  const [products, setProducts] = useState(initProducts);
-  const [orders, setOrders] = useState(initOrders);
-  const [categories, setCategories] = useState(initCategories);
-  const [payments, setPayments] = useState(initPayments);
+  // Пустые массивы, а не демо-данные: иначе при недоступном сервере админка
+  // выглядит рабочей, а клик по фейковому заказу шлёт PATCH /orders/undefined/.
+  const [products, setProducts] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [zones, setZones] = useState([]);
+  const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [apiErr, setApiErr] = useState("");
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
   const newOrderCount = orders.filter(o=>o.status==="new").length;
 
-  // Load real data from backend on mount
+  const notify = useCallback((msg, kind = "error") => {
+    clearTimeout(toastTimer.current);
+    setToast({ msg, kind });
+    toastTimer.current = setTimeout(() => setToast(null), 4000);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  /* Счётчик активных записей. Опрос заказов раз в 30 секунд перезаписывал
+     состояние целиком, из-за чего только что сохранённое изменение
+     «само откатывалось». Пока идёт запись — тик пропускается. */
+  const inFlight = useRef(0);
+  const track = useCallback(async (fn) => {
+    inFlight.current++;
+    try { return await fn(); } finally { inFlight.current--; }
+  }, []);
+
   const loadData = useCallback(async () => {
     try {
-      const [prods, ords, cats] = await Promise.all([
-        api.getProducts(),
-        api.getOrders(),
-        api.getCategories(),
+      const [prods, ords, cats, pays, zns, setts] = await Promise.all([
+        api.getProducts(), api.getOrders(), api.getCategories(),
+        api.getPayments(), api.getZones(), api.getSettings(),
       ]);
       setProducts((Array.isArray(prods) ? prods : []).map(normaliseProduct));
       setOrders((Array.isArray(ords) ? ords : []).map(normaliseOrder));
-      setCategories(Array.isArray(cats) ? cats : initCategories);
+      setCategories(Array.isArray(cats) ? cats : []);
+      setPayments(Array.isArray(pays) ? pays : []);
+      setZones(Array.isArray(zns) ? zns : []);
+      setSettings(setts || null);
       setApiErr("");
     } catch (e) {
-      setApiErr("⚠️ Cannot reach backend at localhost:8000 — showing cached data.");
+      // status 0 — сервера нет вообще; всё остальное показываем всплывающим
+      // сообщением, чтобы постоянный баннер означал ровно одно.
+      if (e.status === 0) setApiErr(e.message);
+      else notify(e.message);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  // Auto-refresh orders every 30 s
   useEffect(() => {
     const t = setInterval(() => {
-      api.getOrders().then(ords => {
-        if (Array.isArray(ords)) setOrders(ords.map(normaliseOrder));
-      }).catch(() => {});
+      if (inFlight.current > 0) return;      // идёт запись — не затираем её
+      api.getOrders()
+        .then(ords => { if (Array.isArray(ords)) setOrders(ords.map(normaliseOrder)); })
+        .catch(() => {});                    // баннером заведует loadData
     }, 30000);
     return () => clearInterval(t);
   }, []);
 
+  const shared = { notify, track };
   const pages = {
     dashboard: <Dashboard products={products} orders={orders}/>,
-    products: <Products products={products} setProducts={setProducts} categories={categories}/>,
-    orders: <Orders orders={orders} setOrders={setOrders}/>,
-    categories: <CategoriesPage categories={categories} setCategories={setCategories} products={products}/>,
-    payments: <Payments payments={payments} setPayments={setPayments}/>,
-    delivery: <DeliveryPage/>,
-    settings: <SettingsPage/>,
+    products: <Products products={products} setProducts={setProducts} categories={categories} {...shared}/>,
+    orders: <Orders orders={orders} setOrders={setOrders} {...shared}/>,
+    categories: <CategoriesPage categories={categories} setCategories={setCategories} products={products} reload={loadData} {...shared}/>,
+    payments: <Payments payments={payments} setPayments={setPayments} {...shared}/>,
+    delivery: <DeliveryPage zones={zones} setZones={setZones} settings={settings} setSettings={setSettings} {...shared}/>,
+    settings: <SettingsPage settings={settings} setSettings={setSettings} {...shared}/>,
   };
 
   return (
     <>
       <style>{STYLES}</style>
       {apiErr && (
-        <div style={{ position:"fixed", top:0, left:0, right:0, background:"rgba(240,168,64,0.9)", color:"#1a1200", padding:"8px 20px", fontSize:"0.8rem", fontWeight:600, zIndex:1000, textAlign:"center" }}>
-          {apiErr}
+        <div style={{ position:"fixed", top:0, left:0, right:0, background:"rgba(240,168,64,0.95)", color:"#1a1200", padding:"8px 20px", fontSize:"0.8rem", fontWeight:600, zIndex:1000, textAlign:"center" }}>
+          ⚠️ {apiErr}
+        </div>
+      )}
+      {toast && (
+        <div style={{ position:"fixed", bottom:24, left:"50%", transform:"translateX(-50%)", zIndex:1100,
+          background: toast.kind === "ok" ? "rgba(74,200,138,0.95)" : "rgba(224,80,96,0.95)",
+          color:"#fff", padding:"11px 22px", borderRadius:10, fontSize:"0.83rem", fontWeight:600,
+          boxShadow:"0 8px 28px rgba(0,0,0,.4)", maxWidth:"90vw", animation:"fadeIn .2s ease" }}>
+          {toast.kind === "ok" ? "✓ " : "⚠️ "}{toast.msg}
         </div>
       )}
       <div style={{ display:"flex", height:"100vh", background:"var(--bg)", overflow:"hidden", marginTop: apiErr ? 36 : 0 }}>
