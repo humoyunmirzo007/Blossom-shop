@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 
 /* ════════════════════════════════════════════════════════════
    ТРАНСПОРТ
@@ -211,8 +212,18 @@ const STYLES = `
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
   @keyframes spin { from{transform:rotate(0)} to{transform:rotate(360deg)} }
   @keyframes shimmer { 0%{background-position:-200% 0} 100%{background-position:200% 0} }
+  @keyframes backdropIn { from{opacity:0} to{opacity:1} }
+  @keyframes modalIn {
+    from { opacity:0; transform: translateY(14px) scale(.96); }
+    to   { opacity:1; transform: translateY(0)    scale(1);   }
+  }
   .fade { animation: fadeIn .3s ease both; }
   .mono { font-family: 'DM Mono', monospace; }
+
+  /* Уважаем системную настройку «уменьшить движение» */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration:.01ms !important; transition-duration:.01ms !important; }
+  }
 `;
 
 /* Демо-массивов initProducts/initOrders/initCategories/initPayments здесь
@@ -250,14 +261,14 @@ function Toggle({ on, onChange, disabled = false }) {
   );
 }
 
-function Input({ label, value, onChange, placeholder="", type="text", prefix, suffix, style={} }) {
+function Input({ label, value, onChange, placeholder="", type="text", prefix, suffix, style={}, inputRef }) {
   const [focus, setFocus] = useState(false);
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:5 }}>
       {label && <label style={{ fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", color:"var(--tx-2)" }}>{label}</label>}
       <div style={{ display:"flex", alignItems:"center", background:"var(--surface3)", border:`1.5px solid ${focus ? "var(--rose)" : "var(--border)"}`, borderRadius:"var(--r-sm)", overflow:"hidden", transition:"border-color .2s" }}>
         {prefix && <span style={{ padding:"0 10px", color:"var(--tx-2)", fontSize:"0.82rem", flexShrink:0 }}>{prefix}</span>}
-        <input type={type} value={value} onChange={onChange} placeholder={placeholder}
+        <input ref={inputRef} type={type} value={value} onChange={onChange} placeholder={placeholder}
           onFocus={()=>setFocus(true)} onBlur={()=>setFocus(false)}
           style={{ flex:1, padding:"9px 12px", background:"transparent", border:"none", color:"var(--tx)", fontSize:"0.84rem", outline:"none", ...style }}
         />
@@ -309,16 +320,56 @@ function Btn({ children, variant="primary", onClick, style={}, small=false, disa
 }
 
 function Modal({ title, onClose, children, wide=false }) {
-  return (
-    <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.7)", backdropFilter:"blur(8px)", zIndex:500, display:"flex", alignItems:"center", justifyContent:"center", padding:16, animation:"fadeIn .2s ease" }}>
-      <div style={{ background:"var(--surface)", border:"1px solid var(--border2)", borderRadius:16, width:"100%", maxWidth: wide ? 640 : 480, maxHeight:"90vh", overflow:"hidden", display:"flex", flexDirection:"column", animation:"fadeIn .25s ease" }}>
-        <div style={{ padding:"16px 20px", borderBottom:"1px solid var(--border)", display:"flex", alignItems:"center", justifyContent:"space-between", flexShrink:0 }}>
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";      // фон не прокручивается под модалкой
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [onClose]);
+
+  /* Портал в document.body — обязателен, а не украшение.
+     Родительский блок страницы имеет класс .fade, а тот из-за
+     animation-fill-mode:both навсегда сохраняет transform:translateY(0).
+     Элемент с любым transform становится точкой отсчёта для position:fixed,
+     поэтому внутри него модалка считала inset:0 от блока контента, а не от
+     экрана — и выезжала вверх с обрезанным заголовком. */
+  return createPortal(
+    <div
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      style={{
+        position:"fixed", inset:0, zIndex:500,
+        background:"rgba(8,6,10,0.72)", backdropFilter:"blur(10px)",
+        display:"flex", alignItems:"center", justifyContent:"center",
+        padding:"24px 16px", animation:"backdropIn .18s ease both",
+      }}>
+      <div
+        role="dialog" aria-modal="true" aria-label={title}
+        onMouseDown={(e) => e.stopPropagation()}
+        style={{
+          background:"var(--surface)", border:"1px solid var(--border2)",
+          borderRadius:18, width:"100%", maxWidth: wide ? 660 : 480,
+          maxHeight:"calc(100dvh - 48px)",     // dvh: на мобильных 100vh уезжает под панель браузера
+          overflow:"hidden", display:"flex", flexDirection:"column",
+          boxShadow:"0 24px 70px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.04)",
+          animation:"modalIn .26s cubic-bezier(.22,.68,.36,1.05) both",
+        }}>
+        <div style={{ padding:"15px 20px", borderBottom:"1px solid var(--border)", display:"flex", alignItems:"center", justifyContent:"space-between", flexShrink:0, background:"var(--surface)" }}>
           <div style={{ fontFamily:"'Syne',sans-serif", fontWeight:700, fontSize:"1rem" }}>{title}</div>
-          <button onClick={onClose} style={{ width:30, height:30, borderRadius:8, background:"var(--surface3)", color:"var(--tx-2)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"0.9rem", cursor:"pointer" }}>✕</button>
+          <button onClick={onClose} aria-label="Закрыть"
+            style={{ width:30, height:30, borderRadius:8, background:"var(--surface3)", color:"var(--tx-2)", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"0.9rem", cursor:"pointer", transition:"background .15s, color .15s" }}
+            onMouseEnter={e=>{ e.currentTarget.style.background="var(--danger)"; e.currentTarget.style.color="#fff"; }}
+            onMouseLeave={e=>{ e.currentTarget.style.background="var(--surface3)"; e.currentTarget.style.color="var(--tx-2)"; }}>
+            ✕
+          </button>
         </div>
-        <div style={{ overflowY:"auto", flex:1 }}>{children}</div>
+        <div style={{ overflowY:"auto", flex:1, overscrollBehavior:"contain" }}>{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -504,6 +555,7 @@ function Products({ products, setProducts, categories, notify, track }) {
   const [saving, setSaving] = useState(false);
   const [formErr, setFormErr] = useState("");
   const [busyId, setBusyId] = useState(null);
+  const nameRef = useRef(null);
 
   const filtered = products.filter(p => {
     const matchCat = catFilter==="all" || p.cat===catFilter;
@@ -529,7 +581,14 @@ function Products({ products, setProducts, categories, notify, track }) {
      всегда настоящий. При ошибке модалка остаётся открытой с введёнными данными. */
   const saveProduct = async () => {
     const invalid = validateProduct(form);
-    if (invalid) { setFormErr(invalid); return; }
+    if (invalid) {
+      setFormErr(invalid);
+      // Форма выше экрана: без этого сообщение об ошибке видно, а поле,
+      // которое надо исправить, остаётся за пределами прокрутки.
+      nameRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      nameRef.current?.focus();
+      return;
+    }
     setFormErr(""); setSaving(true);
     try {
       const fields = denormaliseProduct(form);
@@ -654,8 +713,16 @@ function Products({ products, setProducts, categories, notify, track }) {
       {(editing || adding) && (
         <Modal title={adding ? "Add New Product" : "Edit Product"} onClose={closeModal} wide>
           <div style={{ padding:20, display:"flex", flexDirection:"column", gap:14 }}>
+            {formErr && (
+              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.35)",
+                color:"var(--danger)", borderRadius:10, padding:"11px 14px", fontSize:"0.82rem" }}>
+                ⚠️ {formErr}
+              </div>
+            )}
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12 }}>
-              <Input label="Product Name" value={form.name} onChange={e=>setForm(f=>({...f,name:e.target.value}))} placeholder="e.g. Crimson Romance"/>
+              <Input label="Product Name *" inputRef={nameRef} value={form.name}
+                onChange={e=>{ setForm(f=>({...f,name:e.target.value})); if (formErr) setFormErr(""); }}
+                placeholder="Например: Красные розы 25 шт"/>
               <Select label="Category" value={form.cat} onChange={e=>setForm(f=>({...f,cat:e.target.value}))} options={categories.map(c=>({value:c.id,label:`${c.emoji} ${c.label}`}))}/>
             </div>
             <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12 }}>
@@ -683,58 +750,36 @@ function Products({ products, setProducts, categories, notify, track }) {
                 </label>
               ))}
             </div>
-            {/* Фото товара */}
-            <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
-              <label style={{ fontSize:"0.65rem", fontWeight:700, letterSpacing:"0.08em", textTransform:"uppercase", color:"var(--tx-2)" }}>
-                Фотография
-              </label>
-              <div style={{ display:"flex", alignItems:"center", gap:12 }}>
-                <div style={{ width:78, height:98, borderRadius:10, overflow:"hidden", flexShrink:0,
-                  background:form.grad, display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>
-                  {photoPreview || form.photo
-                    ? <img src={photoPreview || form.photo} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }}/>
-                    : (form.emoji || "🌸")}
-                </div>
-                <div style={{ display:"flex", flexDirection:"column", gap:6, flex:1 }}>
-                  <input type="file" accept="image/jpeg,image/png,image/webp"
-                    onChange={e => pickPhoto(e.target.files?.[0])}
-                    style={{ fontSize:"0.78rem", color:"var(--tx-2)" }}/>
-                  <span style={{ fontSize:"0.68rem", color:"var(--tx-3)" }}>
-                    JPEG, PNG или WebP, до 5 МБ. Если фото нет — на сайте покажется эмодзи на градиенте.
-                  </span>
-                  {photoFile && (
-                    <button type="button" onClick={resetPhoto}
-                      style={{ fontSize:"0.7rem", color:"var(--danger)", alignSelf:"flex-start" }}>
-                      Убрать выбранный файл
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Preview */}
+            {/* Фото + предпросмотр карточки в одном блоке: раньше их было два,
+                и форма не помещалась на невысоком экране. */}
             <div style={{ background:"var(--surface2)", borderRadius:12, padding:14, display:"flex", alignItems:"center", gap:12 }}>
-              <div style={{ width:56, height:56, borderRadius:12, background:form.grad, overflow:"hidden", display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>
+              <div style={{ width:62, height:62, borderRadius:12, background:form.grad, overflow:"hidden", flexShrink:0,
+                display:"flex", alignItems:"center", justifyContent:"center", fontSize:"1.8rem" }}>
                 {photoPreview || form.photo
                   ? <img src={photoPreview || form.photo} alt="" style={{ width:"100%", height:"100%", objectFit:"cover" }}/>
                   : (form.emoji || "🌸")}
               </div>
-              <div>
+              <div style={{ flex:1, minWidth:0 }}>
                 <div style={{ fontSize:"0.9rem", fontWeight:600, marginBottom:2 }}>{form.name||"Product Name"}</div>
-                <div style={{ fontSize:"0.72rem", color:"var(--tx-2)", marginBottom:4 }}>{form.desc?.slice(0,60)||"Description…"}</div>
-                <div style={{ display:"flex", gap:6 }}>
+                <div style={{ display:"flex", gap:6, alignItems:"center", marginBottom:7 }}>
                   <span className="mono" style={{ fontSize:"0.75rem", color:"var(--rose)" }}>{form.price ? (+form.price).toLocaleString("ru-RU")+" UZS" : "Price"}</span>
                   {form.cost && form.price && <Badge color="var(--success)">{Math.round((+form.price-+form.cost)/+form.price*100)}% margin</Badge>}
                 </div>
+                <div style={{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" }}>
+                  <input type="file" accept="image/jpeg,image/png,image/webp"
+                    onChange={e => pickPhoto(e.target.files?.[0])}
+                    style={{ fontSize:"0.72rem", color:"var(--tx-2)", maxWidth:230 }}/>
+                  {photoFile && (
+                    <button type="button" onClick={resetPhoto} style={{ fontSize:"0.7rem", color:"var(--danger)" }}>
+                      убрать
+                    </button>
+                  )}
+                </div>
+                <div style={{ fontSize:"0.66rem", color:"var(--tx-3)", marginTop:4 }}>
+                  JPEG, PNG или WebP, до 5 МБ. Без фото на сайте покажется эмодзи.
+                </div>
               </div>
             </div>
-
-            {formErr && (
-              <div style={{ background:"rgba(224,80,96,0.12)", border:"1px solid rgba(224,80,96,0.3)",
-                color:"var(--danger)", borderRadius:10, padding:"10px 14px", fontSize:"0.8rem" }}>
-                ⚠️ {formErr}
-              </div>
-            )}
 
             <div style={{ display:"flex", gap:8, justifyContent:"flex-end", paddingTop:4 }}>
               <Btn variant="ghost" onClick={closeModal} disabled={saving}>Cancel</Btn>
