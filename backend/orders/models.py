@@ -20,6 +20,23 @@ class Order(models.Model):
     customer_name = models.CharField(max_length=200)
     customer_phone = models.CharField(max_length=20)
 
+    # Тот же номер, приведённый к 9 цифрам без кода страны. Один человек
+    # вводит «+998 90 111 47 89», другой раз — «901114789»; без этого поля
+    # заказы одного клиента не склеиваются в историю, а поиск по подстроке
+    # промахивается из-за пробелов. Заполняется в save().
+    phone_digits = models.CharField(max_length=12, blank=True, db_index=True)
+
+    # Связь с Telegram-аккаунтом клиента. Заполняется, когда человек открывает
+    # бота по ссылке со страницы «Заявка принята». Пока она пустая, система
+    # физически не знает, кому отправлять статус заказа.
+    # Ссылка строкой, чтобы не тянуть telegram_bot в импорты моделей.
+    telegram_customer = models.ForeignKey(
+        "telegram_bot.TelegramCustomer",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="orders",
+    )
+
     delivery_address = models.TextField()
     delivery_time = models.CharField(max_length=20, choices=DELIVERY_TIME_CHOICES, default="asap")
 
@@ -48,12 +65,23 @@ class Order(models.Model):
     def __str__(self):
         return f"{self.order_number} — {self.customer_name} ({self.status})"
 
+    @staticmethod
+    def normalise_phone(raw: str) -> str:
+        """«+998 90 111 47 89» → «901114789». Короткие номера остаются как есть."""
+        digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+        return digits[-9:] if len(digits) >= 9 else digits
+
     def save(self, *args, **kwargs):
         if not self.order_number:
             import random
             self.order_number = f"BL{random.randint(10000, 99999)}"
         if not self.total:
             self.total = self.subtotal + self.delivery_fee
+        self.phone_digits = self.normalise_phone(self.customer_phone)
+        # update_fields=["status", ...] иначе выбросил бы пересчитанный номер.
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "customer_phone" in update_fields:
+            kwargs["update_fields"] = list(update_fields) + ["phone_digits"]
         super().save(*args, **kwargs)
 
 

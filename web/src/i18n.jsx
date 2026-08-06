@@ -106,6 +106,10 @@ const ru = {
     successText: "Мы позвоним вам в течение 15 минут, чтобы подтвердить заказ и способ оплаты.",
     successOrder: "Номер заявки",
     backHome: "Вернуться на главную",
+    tgTitle: "Следите за заказом в Telegram",
+    tgText: "Нажмите кнопку — бот привяжет заказ к вашему аккаунту и сам напишет, когда флорист соберёт букет и когда курьер выедет.",
+    tgButton: "Следить за заказом в Telegram",
+    tgHint: "Там же будут все ваши прошлые заказы.",
   },
   delivery: {
     title: "Доставка и оплата",
@@ -218,6 +222,10 @@ const uz = {
     successText: "Buyurtma va to'lov usulini tasdiqlash uchun 15 daqiqa ichida qo'ng'iroq qilamiz.",
     successOrder: "Buyurtma raqami",
     backHome: "Bosh sahifaga qaytish",
+    tgTitle: "Buyurtmani Telegramda kuzating",
+    tgText: "Tugmani bosing — bot buyurtmani hisobingizga bog'laydi va gulchi guldastani yig'ganda hamda kuryer yo'lga chiqqanda o'zi xabar beradi.",
+    tgButton: "Telegramda kuzatish",
+    tgHint: "O'tgan buyurtmalaringiz ham o'sha yerda bo'ladi.",
   },
   delivery: {
     title: "Yetkazib berish va to'lov",

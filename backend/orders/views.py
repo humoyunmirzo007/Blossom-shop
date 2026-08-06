@@ -78,9 +78,26 @@ class OrderViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="track/(?P<order_number>[^/.]+)")
     def track(self, request, order_number=None):
+        """
+        Публичный трекинг заказа: /api/orders/track/BL12345/?phone=7890
+
+        Номера заказов — это BL + пять цифр, то есть их можно перебрать
+        скриптом. Без второго фактора эндпоинт отдавал бы имя и время доставки
+        любого клиента по перебору, поэтому нужны последние 4 цифры телефона,
+        указанного при заказе.
+        """
+        from telegram_bot.models import phone_suffix
+
         try:
             order = Order.objects.prefetch_related("items").get(order_number=order_number)
         except Order.DoesNotExist:
+            return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        expected = phone_suffix(order.customer_phone)
+        provided = "".join(ch for ch in request.query_params.get("phone", "") if ch.isdigit())[-4:]
+        if not expected or provided != expected:
+            # Тот же ответ, что и на несуществующий номер: разница в ответах
+            # сама по себе подсказала бы, какие номера заказов существуют.
             return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
 
         delivery_labels = {"asap": "Within 1–2 hours", "today": "Today, 3–4 hours", "tomorrow": "Tomorrow morning"}

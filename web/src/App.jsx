@@ -533,6 +533,37 @@ function SuccessPage({ order, go }) {
             fontWeight:600, color:C.roseDark }}>{order.order_number}</div>
         </div>
       )}
+
+      {/* Привязка заказа к Telegram. Payload формирует бэкенд (telegram_start):
+          номер заказа + последние 4 цифры телефона — без них номер BL#####
+          можно было бы просто перебрать и присвоить чужой заказ. */}
+      {order?.telegram_start && (
+        <div style={{
+          background:"#fff", border:`1px solid ${C.line}`, borderRadius:16,
+          padding:"22px 20px", marginBottom:28, textAlign:"left",
+        }}>
+          <div className="between" style={{ gap:12, marginBottom:8, alignItems:"flex-start" }}>
+            <div style={{ fontSize:"1.6rem", lineHeight:1 }}>✈️</div>
+            <div style={{ flex:1 }}>
+              <div style={{ fontWeight:600, marginBottom:4 }}>{t.order.tgTitle}</div>
+              <p style={{ fontSize:"0.9rem", color:C.muted, lineHeight:1.55 }}>{t.order.tgText}</p>
+            </div>
+          </div>
+          <a
+            className="btn btn-primary btn-block"
+            href={`https://t.me/${SHOP.telegram}?start=${encodeURIComponent(order.telegram_start)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ marginTop:14, textDecoration:"none" }}
+          >
+            {t.order.tgButton}
+          </a>
+          <div style={{ fontSize:"0.8rem", color:C.muted, textAlign:"center", marginTop:10 }}>
+            {t.order.tgHint}
+          </div>
+        </div>
+      )}
+
       <div>
         <button className="btn btn-primary" onClick={() => go("/")}>{t.order.backHome}</button>
       </div>

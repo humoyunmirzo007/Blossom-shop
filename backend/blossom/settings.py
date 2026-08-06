@@ -103,3 +103,7 @@ TELEGRAM_WEBHOOK_SECRET = config("TELEGRAM_WEBHOOK_SECRET", default="")
 
 # Stock assigned to a product when its caption has no "остаток:" line.
 TELEGRAM_DEFAULT_STOCK = config("TELEGRAM_DEFAULT_STOCK", default=10, cast=int)
+
+# Public storefront address. The bot shows an "Open catalogue" button pointing
+# here; leave it empty and the button is simply omitted.
+SHOP_SITE_URL = config("SHOP_SITE_URL", default=config("FRONTEND_URL", default=""))

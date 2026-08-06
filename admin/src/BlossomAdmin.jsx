@@ -183,6 +183,8 @@ function normaliseOrder(o) {
     addr: o.delivery_address, items: itemStr,
     amt: o.total, status: o.status, pay: o.payment_method,
     time: ago, gift: o.is_gift, note: o.gift_message || "",
+    // Клиент подключил заказ к боту — значит смена статуса дойдёт до него сама.
+    tg: !!o.telegram_linked,
   };
 }
 
@@ -870,6 +872,7 @@ function Orders({ orders, setOrders, notify, track }) {
                 <div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>
                   <span className="mono" style={{ fontSize:"0.65rem", color:"var(--tx-3)" }}>{o.id}</span>
                   {o.gift && <Badge color="var(--rose)">🎁 Gift</Badge>}
+                  {o.tg && <Badge color="var(--blue)">🔗 Telegram</Badge>}
                 </div>
               </div>
               <div style={{ fontSize:"0.72rem", color:"var(--tx-2)" }}>{o.items}</div>

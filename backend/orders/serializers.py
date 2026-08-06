@@ -17,13 +17,28 @@ class OrderItemCreateSerializer(serializers.Serializer):
 class OrderSerializer(serializers.ModelSerializer):
     items = OrderItemSerializer(many=True, read_only=True)
 
+    # Подключён ли клиент к боту — админка рисует по этому полю значок 🔗
+    # и понимает, дойдёт ли до человека уведомление о смене статуса.
+    telegram_linked = serializers.SerializerMethodField()
+    # Payload для ссылки t.me/<bot>?start=… Формат живёт в одном месте
+    # (telegram_bot.linking), сайт его не собирает вручную.
+    telegram_start = serializers.SerializerMethodField()
+
     class Meta:
         model = Order
         fields = ["id", "order_number", "status", "customer_name", "customer_phone",
                   "delivery_address", "delivery_time", "payment_method", "payment_status",
                   "is_gift", "gift_recipient_name", "gift_recipient_phone", "gift_message",
-                  "subtotal", "delivery_fee", "total", "items", "created_at", "updated_at"]
+                  "subtotal", "delivery_fee", "total", "items",
+                  "telegram_linked", "telegram_start", "created_at", "updated_at"]
         read_only_fields = ["order_number", "subtotal", "total", "created_at", "updated_at"]
+
+    def get_telegram_linked(self, obj) -> bool:
+        return obj.telegram_customer_id is not None
+
+    def get_telegram_start(self, obj) -> str:
+        from telegram_bot.linking import deep_link_payload
+        return deep_link_payload(obj)
 
 
 class OrderCreateSerializer(serializers.Serializer):

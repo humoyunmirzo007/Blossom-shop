@@ -1,5 +1,4 @@
 import json
-import asyncio
 import hmac
 import logging
 
@@ -49,7 +48,9 @@ def webhook(request):
             result = handle_channel_post(data)
             logger.info(f"channel_sync: {result}")
         else:
-            asyncio.run(handle_update(data))
+            # Синхронный вызов: обработчик команд читает базу, а Django ORM
+            # внутри event loop бросает SynchronousOnlyOperation.
+            handle_update(data)
     except Exception as e:
         logger.exception(f"Telegram webhook error: {e}")
 
@@ -81,4 +82,50 @@ def set_webhook(request):
         payload["secret_token"] = secret
 
     resp = req.post(f"https://api.telegram.org/bot{token}/setWebhook", json=payload)
-    return JsonResponse({"webhook_url": webhook_url, "secret_set": bool(secret), **resp.json()})
+
+    commands = _set_commands(req, token)
+    return JsonResponse({
+        "webhook_url": webhook_url,
+        "secret_set": bool(secret),
+        "commands": commands,
+        **resp.json(),
+    })
+
+
+def _set_commands(req, token):
+    """
+    Список команд в синем меню Telegram. Клиенту показываем только его
+    команды; админские приходят отдельной областью видимости, чтобы обычный
+    покупатель не видел /stats и /cancel и не пробовал их нажать.
+    """
+    api = f"https://api.telegram.org/bot{token}/setMyCommands"
+    customer = [
+        {"command": "myorders", "description": "Мои заказы и статусы"},
+        {"command": "track", "description": "Заказ по номеру: /track BL12345 1234"},
+        {"command": "help", "description": "Контакты и помощь"},
+    ]
+    admin = customer + [
+        {"command": "orders", "description": "Активные заказы сегодня"},
+        {"command": "stats", "description": "Выручка за сегодня"},
+        {"command": "confirm", "description": "Подтвердить заказ"},
+        {"command": "done", "description": "Отметить доставленным"},
+        {"command": "cancel", "description": "Отменить заказ"},
+    ]
+
+    results = {}
+    try:
+        results["customer"] = req.post(
+            api, json={"commands": customer, "scope": {"type": "all_private_chats"}}, timeout=15
+        ).json().get("ok")
+
+        admin_chat = str(settings.TELEGRAM_ADMIN_CHAT_ID or "")
+        if admin_chat:
+            results["admin"] = req.post(
+                api,
+                json={"commands": admin, "scope": {"type": "chat", "chat_id": admin_chat}},
+                timeout=15,
+            ).json().get("ok")
+    except Exception as e:
+        logger.warning("setMyCommands failed: %s", e)
+        results["error"] = str(e)
+    return results
